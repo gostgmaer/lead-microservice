@@ -22,6 +22,7 @@ import newsletterRoutes from './src/routes/newsletter.js';
 import uploadRoutes from './src/routes/upload.js';
 import calculatorRoutes from './src/routes/calculator.js';
 import internalRoutes from './src/routes/internal.js';
+import projectRoutes from './src/routes/projects.js';
 
 // server.js (traditional/local start) also calls connectDB() and exits on
 // failure. On Vercel, app.js is the actual serverless entry point (default
@@ -97,6 +98,7 @@ app.use('/api/contact', contactRoutes);
 app.use('/api/newsletter', newsletterRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/calculator', calculatorRoutes);
+app.use('/api/projects', projectRoutes);
 app.use('/internal', internalRoutes);
 
 // ─── Root health check ────────────────────────────────────────────────────────

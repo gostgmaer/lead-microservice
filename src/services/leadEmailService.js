@@ -9,6 +9,7 @@
 import { apiCall } from '../lib/axiosCall.js';
 import logger from '../utils/logger.js';
 import { config } from '../config/index.js';
+import Lead from '../models/Lead.js';
 import {
   LEAD_RECEIVED, LEAD_ADMIN_NOTIFICATION, LEAD_CONTACT_REPLY, LEAD_STATUS_CHANGED,
   LEAD_FOLLOW_UP_REMINDER, PROJECT_PROPOSAL_EMAIL, LEAD_PROPOSAL_ACCEPTED,
@@ -20,41 +21,80 @@ import {
 const URL   = config.email.serviceUrl;
 const KEY   = config.email.apiKey;
 const ADMIN = config.email.adminEmail;
+// Optional address shown to customers in the acknowledgement email. Unset = the line is omitted.
+const PUBLIC_CONTACT = (process.env.PUBLIC_CONTACT_EMAIL || '').trim();
 const DASH  = config.dashboard.url;
 const APP_NAME = config.app.name || 'EasyDev';
 
 // tenantId comes from the lead itself (guaranteed present now that
 // TENANCY_ENABLED is on) rather than a static default — every caller below
 // already has the lead object in scope.
-function _dispatch(to, template, data, tenantId) {
+//
+// `opts.lead` + `opts.kind` turn on delivery tracking for enquiry emails: one retry,
+// and an `emailLog` entry on the lead recording sent/failed. A failure is only ever
+// logged and recorded; it never throws, so the stored lead is never lost.
+const MAX_ATTEMPTS = 2;
+const RETRY_DELAY_MS = Number(process.env.LEAD_EMAIL_RETRY_DELAY_MS || 2000);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function _recordDelivery(lead, kind, ok, attempts, error) {
+  try {
+    await Lead.updateOne(
+      { _id: lead._id },
+      { $push: { emailLog: { kind, status: ok ? 'sent' : 'failed', attempts, error: ok ? undefined : String(error || 'unknown error').slice(0, 300), lastAttemptAt: new Date() } } },
+    );
+  } catch (err) {
+    logger.error(`[leadEmail] could not record delivery status for ${kind}: ${err.message}`);
+  }
+}
+
+async function _dispatch(to, template, data, tenantId, opts = {}) {
+  const { lead, kind } = opts;
+  const tracked = !!(lead && kind);
   const resolvedTenant = tenantId || config.tenant.defaultTenantId || '';
-  const idempotencyKey = `${template.toLowerCase()}-${resolvedTenant}-${to}`;
-  logger.info(`[leadEmail] Dispatching ${template} to ${to}`, { idempotencyKey });
-  return apiCall(
-    `${URL}/email/send`,
-    { method: 'POST', data: { to, template, data } },
-    {
-      headers: {
-        'Content-Type': 'application/json',
-        ...(KEY ? { 'x-api-key': KEY } : {}),
-        'x-tenant-id': resolvedTenant,
-        'x-app-name': APP_NAME,
-        'x-app-url': DASH,
-        'x-path': '/dashboard',
-        'x-idempotency-key': idempotencyKey,
-      },
-    }
-  )
-    .then((result) => {
+  // Include the lead number: a repeat customer's second enquiry is a different email and
+  // must not be treated as a duplicate of their first.
+  const idempotencyKey = `${template.toLowerCase()}-${resolvedTenant}-${to}${lead?.leadNumber ? `-${lead.leadNumber}` : ''}`;
+  const maxAttempts = tracked ? MAX_ATTEMPTS : 1;
+  let attempts = 0;
+  let ok = false;
+  let lastError = '';
+
+  while (attempts < maxAttempts && !ok) {
+    attempts += 1;
+    logger.info(`[leadEmail] Dispatching ${template} to ${to} (attempt ${attempts})`, { idempotencyKey });
+    try {
+      const result = await apiCall(
+        `${URL}/email/send`,
+        { method: 'POST', data: { to, template, data } },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            ...(KEY ? { 'x-api-key': KEY } : {}),
+            'x-tenant-id': resolvedTenant,
+            'x-app-name': APP_NAME,
+            'x-app-url': DASH,
+            'x-path': '/dashboard',
+            'x-idempotency-key': idempotencyKey,
+          },
+        },
+      );
       if (result?.error) {
-        logger.warn(`[leadEmail] ${template} → ${to} failed: ${result.message}`);
+        lastError = result.message || 'email service rejected the request';
+        logger.warn(`[leadEmail] ${template} → ${to} failed: ${lastError}`);
       } else {
+        ok = true;
         logger.info(`[leadEmail] ${template} successfully handed off to email service for ${to}`);
       }
-    })
-    .catch((err) => {
+    } catch (err) {
+      lastError = err.message;
       logger.error(`[leadEmail] ${template} → ${to} threw: ${err.message}`);
-    });
+    }
+    if (!ok && attempts < maxAttempts) await sleep(RETRY_DELAY_MS);
+  }
+
+  if (tracked) await _recordDelivery(lead, kind, ok, attempts, lastError);
+  return ok;
 }
 
 // ─── Inbound / Submission ─────────────────────────────────────────────────────
@@ -64,7 +104,8 @@ export function sendLeadReceived(lead) {
     firstName: lead.firstName, lastName: lead.lastName,
     leadNumber: lead.leadNumberFormatted, subject: lead.subject,
     projectType: lead.projectType || 'other', budget: lead.budget, timeline: lead.timeline,
-  }, lead.tenantId);
+    ...(PUBLIC_CONTACT ? { supportEmail: PUBLIC_CONTACT } : {}),
+  }, lead.tenantId, { lead, kind: 'customer_acknowledgement' });
 }
 
 export function sendAdminLeadNotification(lead) {
@@ -72,12 +113,13 @@ export function sendAdminLeadNotification(lead) {
     leadNumber: lead.leadNumberFormatted,
     firstName: lead.firstName, lastName: lead.lastName,
     email: lead.email, phone: lead.phone, company: lead.company,
+    country: lead.country, website: lead.website, referralSource: lead.referralSource, landingPage: lead.landingPage,
     subject: lead.subject, message: lead.message,
     projectType: lead.projectType || 'other', budget: lead.budget, timeline: lead.timeline,
     source: lead.source, priority: lead.priority, score: lead.score,
     ipAddress: lead.ipAddress, submittedAt: lead.createdAt,
-    reviewUrl: `${DASH}/leads/${lead._id}`,
-  }, lead.tenantId);
+    reviewUrl: `${DASH}/dashboard/requests/detail/?id=${lead._id}`,
+  }, lead.tenantId, { lead, kind: 'admin_notification' });
 }
 
 // ─── Communication ────────────────────────────────────────────────────────────
@@ -206,4 +248,40 @@ export function sendLostNotification(lead, { lostReason, agentName, reviewUrl })
     firstName: lead.firstName, lastName: lead.lastName,
     email: lead.email, company: lead.company, lostReason, agentName, reviewUrl,
   }, lead.tenantId);
+}
+
+// ─── Project Lifecycle ────────────────────────────────────────────────────────
+
+export function sendProjectCreated(project) {
+  if (!project?.clientEmail) return Promise.resolve(false);
+  return _dispatch(project.clientEmail, 'PROJECT_CREATED', {
+    clientName: project.clientName,
+    projectTitle: project.title,
+    projectNumber: project.projectNumberFormatted,
+    projectUrl: `${DASH}/dashboard/projects/detail/?id=${project._id}`,
+  }, project.tenantId);
+}
+
+export function sendProjectUpdate(project, update) {
+  if (!project?.clientEmail) return Promise.resolve(false);
+  return _dispatch(project.clientEmail, 'PROJECT_UPDATE', {
+    clientName: project.clientName,
+    projectTitle: project.title,
+    projectNumber: project.projectNumberFormatted,
+    updateTitle: update.title,
+    summary: update.summary,
+    projectUrl: `${DASH}/dashboard/projects/detail/?id=${project._id}`,
+  }, project.tenantId);
+}
+
+export function sendMilestoneCompleted(project, milestone) {
+  if (!project?.clientEmail) return Promise.resolve(false);
+  return _dispatch(project.clientEmail, 'MILESTONE_COMPLETED', {
+    clientName: project.clientName,
+    projectTitle: project.title,
+    projectNumber: project.projectNumberFormatted,
+    milestoneTitle: milestone.title,
+    progress: project.progress,
+    projectUrl: `${DASH}/dashboard/projects/detail/?id=${project._id}`,
+  }, project.tenantId);
 }

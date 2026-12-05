@@ -1,11 +1,14 @@
 import mongoose from 'mongoose';
 import Counter from './Counter.js';
-import { encrypt, decrypt } from '../utils/encryption.js';
+import { encrypt, decrypt, blindIndex } from '../utils/encryption.js';
+import {
+  derivePriority, ACTIVITY_LIMIT, buildSearchConditions, QUALIFICATION_OUTCOMES, SUITABILITY, FEASIBILITY, DECISION_MAKER,
+} from '../utils/leadRules.js';
 
 // ─── Enum constants ───────────────────────────────────────────────────────────
 
 export const STATUS_ENUM = [
-  'new', 'contacted', 'qualified', 'disqualified',
+  'new', 'reviewing', 'contacted', 'qualified', 'disqualified',
   'proposal_draft', 'proposal_sent', 'proposal_viewed',
   'proposal_accepted', 'proposal_declined', 'proposal_revised',
   'proposal_expired', 'quotation_sent', 'invoice_sent', 'negotiation', 'contract_sent', 'contract_signed',
@@ -20,7 +23,11 @@ export const PRIORITY_ENUM = ['low', 'medium', 'high', 'urgent'];
 // customer budgets by ~10x in scoring, priority, and every display of `budget`.
 export const BUDGET_ENUM = ['under-50k', '50k-150k', '150k-500k', '500k-1500k', 'over-1500k', 'not-sure'];
 export const TIMELINE_ENUM = ['asap', '1-month', '2-3months', '3-6months', '6months+', 'flexible'];
-export const PROJECT_TYPE_ENUM = ['website', 'webapp', 'mobile', 'ecommerce', 'redesign', 'maintenance', 'consulting', 'other'];
+export const PROJECT_TYPE_ENUM = [
+  'website', 'webapp', 'mobile', 'ecommerce', 'redesign', 'maintenance', 'consulting', 'other',
+  // Agency service lines (added with the agency-site lead capture).
+  'ai_automation', 'ai_agents', 'api_integration', 'dedicated_development',
+];
 export const SOURCE_ENUM = ['website', 'referral', 'social', 'email', 'api', 'import', 'manual', 'other'];
 export const CATEGORY_ENUM = ['General Inquiry', 'Technical Support', 'Sales', 'Partnership', 'Feedback', 'Career', 'Other'];
 export const CONTACT_METHOD_ENUM = ['email', 'phone', 'whatsapp', 'any'];
@@ -85,6 +92,52 @@ const attachmentSchema = new mongoose.Schema({
   uploadedBy: { type: String },
 }, { _id: true });
 
+// Scheduled follow-ups (the source of truth; `nextFollowUp` is kept in sync with
+// the earliest pending entry so existing dashboards and the scheduler keep working).
+const followUpSchema = new mongoose.Schema({
+  dueAt:           { type: Date, required: true },
+  note:            { type: String, maxlength: 1000 },
+  status:          { type: String, enum: ['pending', 'completed'], default: 'pending' },
+  completedAt:     { type: Date },
+  completedBy:     { type: String },
+  completionNote:  { type: String, maxlength: 1000 },
+  rescheduleCount: { type: Number, default: 0 },
+  createdBy:       { type: String },
+  createdAt:       { type: Date, default: Date.now },
+}, { _id: true });
+
+// Append-only audit trail of administrative changes (who, what, when). Stores
+// short summaries only, never message bodies or contact details.
+const activitySchema = new mongoose.Schema({
+  type:    { type: String, required: true },
+  actor:   { type: String },
+  summary: { type: String, maxlength: 300 },
+  at:      { type: Date, default: Date.now },
+}, { _id: true });
+
+// One entry per outbound lead email, so a failed notification is visible and the
+// lead itself is never lost when the email provider is down.
+const emailLogSchema = new mongoose.Schema({
+  kind:          { type: String, required: true },
+  status:        { type: String, enum: ['sent', 'failed'], required: true },
+  attempts:      { type: Number, default: 1 },
+  error:         { type: String, maxlength: 300 },
+  lastAttemptAt: { type: Date, default: Date.now },
+}, { _id: true });
+
+// Manual qualification checklist. Recording values never changes `status` by itself.
+const qualificationSchema = new mongoose.Schema({
+  requirementUnderstood: { type: Boolean },
+  budgetSuitability:     { type: String, enum: SUITABILITY },
+  feasibility:           { type: String, enum: FEASIBILITY },
+  timelineSuitability:   { type: String, enum: SUITABILITY },
+  decisionMaker:         { type: String, enum: DECISION_MAKER },
+  nextAction:            { type: String, maxlength: 500 },
+  outcome:               { type: String, enum: QUALIFICATION_OUTCOMES },
+  updatedBy:             { type: String },
+  updatedAt:             { type: Date },
+}, { _id: false });
+
 // ─── Main schema ──────────────────────────────────────────────────────────────
 
 const leadSchema = new mongoose.Schema(
@@ -97,6 +150,8 @@ const leadSchema = new mongoose.Schema(
     lastName:  { type: String, required: true, trim: true },
     email:     { type: String, required: true, lowercase: true, trim: true, get: decrypt, set: encrypt },
     phone:     { type: String, trim: true, get: decrypt, set: encrypt },
+    // Blind index of the email for exact-match search (the email itself is encrypted).
+    emailHash: { type: String, select: false },
     company:   { type: String, trim: true },
     jobTitle:  { type: String },
     website:   { type: String },
@@ -175,6 +230,8 @@ const leadSchema = new mongoose.Schema(
     utmContent:  { type: String },
     utmTerm:     { type: String },
     landingPage: { type: String },
+    // Free-text "how did you hear about us" answer from the enquiry form.
+    referralSource: { type: String, maxlength: 200 },
 
     gdprConsent:            { type: Boolean, default: false },
     gdprConsentAt:          { type: Date },
@@ -184,6 +241,13 @@ const leadSchema = new mongoose.Schema(
     preferredContactTime:   { type: String },
 
     customFields: { type: Map, of: mongoose.Schema.Types.Mixed },
+
+    qualification: { type: qualificationSchema },
+    followUps:     { type: [followUpSchema], default: [] },
+    activity:      { type: [activitySchema], default: [] },
+    emailLog:      { type: [emailLogSchema], default: [] },
+    // Hash of email + message + project type; used to ignore accidental double submissions.
+    submissionFingerprint: { type: String },
     tags:         { type: [String], index: true },
     labels:       { type: [String] },
     siteKey:      { type: String },
@@ -205,6 +269,7 @@ const leadSchema = new mongoose.Schema(
 
 // ─── Indexes ──────────────────────────────────────────────────────────────────
 leadSchema.index({ tenantId: 1, email: 1 });
+leadSchema.index({ tenantId: 1, emailHash: 1 });
 leadSchema.index({ tenantId: 1, status: 1 });
 // SCHEMA FIX: Add compound index for proposal expiry sweep queries
 // Allows efficient filtering of leads with expired proposals
@@ -213,6 +278,8 @@ leadSchema.index({ tenantId: 1, createdAt: -1 });
 leadSchema.index({ tenantId: 1, isDeleted: 1 });
 leadSchema.index({ tenantId: 1, proposalExpiresAt: 1 });
 leadSchema.index({ tenantId: 1, nextFollowUp: 1 });
+leadSchema.index({ tenantId: 1, submissionFingerprint: 1, createdAt: -1 });
+leadSchema.index({ tenantId: 1, 'followUps.status': 1, 'followUps.dueAt': 1 });
 leadSchema.index({ tenantId: 1, resumeDate: 1 });
 leadSchema.index({ tenantId: 1, assignedTo: 1 });
 leadSchema.index({ tenantId: 1, score: -1 });
@@ -244,19 +311,24 @@ leadSchema.pre('save', async function (next) {
   if (this.isNew) {
     this.leadNumber = await Counter.nextSequence(`lead_${this.tenantId}`);
   }
-  const { budget, timeline } = this;
-  if (budget === 'over-1500k' || budget === '500k-1500k') {
-    this.priority = 'urgent';
-  } else if (budget === '150k-500k' || timeline === 'asap') {
-    this.priority = 'high';
-  } else if (budget === 'under-50k' || timeline === '6months+') {
-    this.priority = 'low';
-  } else if (!this.priority) {
-    this.priority = 'medium';
+  // Suggested priority is derived ONCE, when the lead is created. It used to be
+  // recomputed on every save, which silently overwrote any priority a team member set.
+  if (this.isNew || this.isModified('email')) {
+    this.emailHash = blindIndex(this.email);
+  }
+  if (this.isNew) {
+    this.priority = derivePriority({ budget: this.budget, timeline: this.timeline });
   }
   this.score = Lead.computeLeadScore(this);
   next();
 });
+
+// ─── Instance Methods ──────────────────────────────────────────────────────
+/** Appends an audit entry (capped). Call before save(); never pass message bodies or contact details. */
+leadSchema.methods.logActivity = function (type, actor, summary) {
+  this.activity.push({ type, actor: actor ? String(actor) : undefined, summary: summary ? String(summary).slice(0, 300) : undefined, at: new Date() });
+  if (this.activity.length > ACTIVITY_LIMIT) this.activity = this.activity.slice(-ACTIVITY_LIMIT);
+};
 
 // ─── Static Methods ───────────────────────────────────────────────────────────
 
@@ -300,41 +372,21 @@ leadSchema.statics.searchLeads = async function ({ tenantId, q, status, priority
     if (dateFrom) query.createdAt.$gte = new Date(dateFrom);
     if (dateTo) query.createdAt.$lte = new Date(dateTo);
   }
-  if (q) {
-    const orConditions = [
-      { firstName: { $regex: q, $options: 'i' } },
-      { lastName: { $regex: q, $options: 'i' } },
-      { email: { $regex: q, $options: 'i' } },
-      { company: { $regex: q, $options: 'i' } },
-      { subject: { $regex: q, $options: 'i' } },
-    ];
-
-    const cleanQ = q.trim();
-    let extractedNumber = null;
-
-    const easyMatch = cleanQ.match(/^EASY-\d{4}-\d{2}-(\d+)$/i);
-    const lMatch = cleanQ.match(/^L-(\d+)$/i);
-    const rawNumberMatch = cleanQ.match(/^\d+$/);
-
-    if (easyMatch) {
-      extractedNumber = parseInt(easyMatch[1], 10);
-    } else if (lMatch) {
-      extractedNumber = parseInt(lMatch[1], 10);
-    } else if (rawNumberMatch) {
-      extractedNumber = parseInt(rawNumberMatch[0], 10);
-    }
-
-    if (extractedNumber !== null && !isNaN(extractedNumber)) {
-      orConditions.push({ leadNumber: extractedNumber });
-    }
-
-    query.$or = orConditions;
-  }
+  const searchConditions = buildSearchConditions(q, { emailHashOf: blindIndex });
+  if (searchConditions) query.$or = searchConditions;
   return this.find(query).sort({ createdAt: -1 }).limit(200);
 };
 
-leadSchema.statics.getDashboardStats = async function (tenantId) {
+leadSchema.statics.getDashboardStats = async function (tenantId, { from, to } = {}) {
   const base = { tenantId, isDeleted: false };
+  // Optional submission-date range (inclusive). Metrics are always computed from real records.
+  if (from || to) {
+    base.createdAt = {};
+    if (from) base.createdAt.$gte = new Date(from);
+    if (to) base.createdAt.$lte = new Date(to);
+  }
+  const openStatuses = { $nin: ['won', 'lost', 'archived', 'disqualified'] };
+  const awaitingFollowUp = await this.countDocuments({ ...base, nextFollowUp: { $lte: new Date() }, status: openStatuses });
   const [counts, priorityCounts, sourceCounts, projectTypeCounts, tagCounts, aggData] = await Promise.all([
     this.aggregate([{ $match: base }, { $group: { _id: '$status', count: { $sum: 1 } } }]),
     this.aggregate([{ $match: base }, { $group: { _id: '$priority', count: { $sum: 1 } } }]),
@@ -372,6 +424,10 @@ leadSchema.statics.getDashboardStats = async function (tenantId) {
     overview: {
       total,
       new: statusMap['new'] || 0,
+      reviewing: statusMap['reviewing'] || 0,
+      awaitingFollowUp,
+      proposalsSent: statusMap['proposal_sent'] || 0,
+      negotiation: statusMap['negotiation'] || 0,
       contacted: statusMap['contacted'] || 0,
       qualified: statusMap['qualified'] || 0,
       inProposalStage,

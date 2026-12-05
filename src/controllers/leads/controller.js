@@ -4,6 +4,7 @@
  */
 import * as leadService from '../../services/leadService.js';
 import * as leadEmail from '../../services/leadEmailService.js';
+import { createNotification } from '../../services/notificationService.js';
 import Lead from '../../models/Lead.js';
 import { catchAsync } from '../../middleware/errorHandler.js';
 import { sendSuccess, sendCreated, sendPaginated } from '../../utils/responseHelper.js';
@@ -14,6 +15,16 @@ import AppError from '../../utils/appError.js';
 
 // POST /api/leads/submit  — public
 export const submitLead = catchAsync(async (req, res) => {
+  // Idempotent double-submit protection: the same enquiry sent again within a few minutes
+  // returns the original reference and does not create a second lead or send more email.
+  const duplicate = await leadService.findRecentDuplicate(req.body, req.tenantId);
+  if (duplicate) {
+    return sendCreated(res, {
+      data: { leadNumber: duplicate.leadNumberFormatted },
+      message: 'Inquiry received. We will get back to you shortly.',
+    });
+  }
+
   const lead = await leadService.createLead(req.body, req.tenantId, {
     ipAddress: req.ip,
     userAgent: req.headers['user-agent'],
@@ -24,6 +35,16 @@ export const submitLead = catchAsync(async (req, res) => {
 
   leadEmail.sendLeadReceived(lead);
   leadEmail.sendAdminLeadNotification(lead);
+  void createNotification({
+    tenantId: lead.tenantId,
+    audience: 'staff',
+    type: 'lead_created',
+    title: `New inquiry ${lead.leadNumberFormatted}`,
+    message: `${lead.firstName} ${lead.lastName}${lead.company ? ` (${lead.company})` : ''} — ${lead.subject}`,
+    link: `/dashboard/requests/detail/?id=${lead._id}`,
+    entityType: 'lead',
+    entityId: lead._id,
+  });
 
   return sendCreated(res, {
     data: { leadNumber: lead.leadNumberFormatted },
@@ -31,11 +52,17 @@ export const submitLead = catchAsync(async (req, res) => {
   });
 });
 
+// GET /api/leads/mine — authenticated client self-service
+export const listMyLeads = catchAsync(async (req, res) => {
+  const leads = await leadService.getMyLeads(req.tenantId, req.user?.email);
+  return sendSuccess(res, { data: leads, message: 'Your inquiries retrieved' });
+});
+
 // GET /api/leads
 export const listLeads = catchAsync(async (req, res) => {
-  const { page = 1, limit = 20, status, priority, source, brand, sort = 'createdAt', order = 'desc', assignedTo } = req.query;
+  const { page = 1, limit = 20, status, priority, source, brand, sort = 'createdAt', order = 'desc', assignedTo, dateFrom, dateTo, followUp, projectType, q } = req.query;
   const result = await leadService.getLeads(req.tenantId, {
-    page: parseInt(page), limit: parseInt(limit), status, priority, source, brand, sort, order, assignedTo,
+    page: parseInt(page), limit: parseInt(limit), status, priority, source, brand, sort, order, assignedTo, dateFrom, dateTo, followUp, projectType, q,
   });
   return sendPaginated(res, {
     docs: result.docs,
@@ -51,7 +78,8 @@ export const listLeads = catchAsync(async (req, res) => {
 
 // GET /api/leads/stats
 export const getStats = catchAsync(async (req, res) => {
-  const stats = await leadService.getLeadStats(req.tenantId);
+  // Optional submission-date range: ?from=ISO&to=ISO
+  const stats = await leadService.getLeadStats(req.tenantId, { from: req.query.from, to: req.query.to });
   return sendSuccess(res, { data: stats, message: 'Stats retrieved' });
 });
 
@@ -76,6 +104,36 @@ export const searchLeads = catchAsync(async (req, res) => {
 export const getFollowUpLeads = catchAsync(async (req, res) => {
   const leads = await Lead.findDueForFollowUp(req.tenantId);
   return sendSuccess(res, { data: leads, message: 'Follow-up leads' });
+});
+
+// GET /api/leads/follow-ups/summary  — overdue / today / upcoming / completed across leads
+export const getFollowUpSummary = catchAsync(async (req, res) => {
+  const data = await leadService.getFollowUpSummary(req.tenantId, { assignedTo: req.query.assignedTo });
+  return sendSuccess(res, { data, message: 'Follow-up summary' });
+});
+
+// POST /api/leads/:id/follow-ups
+export const addFollowUp = catchAsync(async (req, res) => {
+  const lead = await leadService.addFollowUp(req.params.id, req.tenantId, req.body, req.user.id);
+  return sendCreated(res, { data: lead, message: 'Follow-up scheduled' });
+});
+
+// PATCH /api/leads/:id/follow-ups/:followUpId/complete
+export const completeFollowUp = catchAsync(async (req, res) => {
+  const lead = await leadService.completeFollowUp(req.params.id, req.tenantId, req.params.followUpId, req.body, req.user.id);
+  return sendSuccess(res, { data: lead, message: 'Follow-up completed' });
+});
+
+// PATCH /api/leads/:id/follow-ups/:followUpId/reschedule
+export const rescheduleFollowUp = catchAsync(async (req, res) => {
+  const lead = await leadService.rescheduleFollowUp(req.params.id, req.tenantId, req.params.followUpId, req.body, req.user.id);
+  return sendSuccess(res, { data: lead, message: 'Follow-up rescheduled' });
+});
+
+// PATCH /api/leads/:id/qualification
+export const updateQualification = catchAsync(async (req, res) => {
+  const lead = await leadService.updateQualification(req.params.id, req.tenantId, req.body, req.user.id);
+  return sendSuccess(res, { data: lead, message: 'Qualification updated' });
 });
 
 // GET /api/leads/:id

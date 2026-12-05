@@ -8,6 +8,17 @@ const getEncryptionKey = () => {
   return crypto.createHash('sha256').update(secret).digest();
 };
 
+/**
+ * Keyed hash of a normalised value, used ONLY for exact-match lookup of encrypted fields
+ * (e.g. finding a lead by email). Encryption uses a random IV, so ciphertext is not searchable;
+ * this deterministic HMAC is the standard "blind index" workaround and does not reveal the value.
+ */
+export function blindIndex(value) {
+  if (!value) return undefined;
+  const normalised = String(value).trim().toLowerCase();
+  return crypto.createHmac('sha256', getEncryptionKey()).update(normalised).digest('hex');
+}
+
 export function encrypt(text) {
   if (!text) return text;
   const iv = crypto.randomBytes(16);

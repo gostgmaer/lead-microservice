@@ -2,7 +2,7 @@
  * Lead Service
  * All business logic lives here. Controllers call these methods only.
  */
-import Lead from '../models/Lead.js';
+import Lead, { PRIORITY_ENUM } from '../models/Lead.js';
 import * as leadEmail from './leadEmailService.js';
 import AppError from '../utils/appError.js';
 import { config } from '../config/index.js';
@@ -10,6 +10,11 @@ import crypto from 'crypto';
 import { buildProposalPdfBuffer } from '../utils/proposalPdf.js';
 import { uploadFile } from '../utils/storage.js';
 import logger from '../utils/logger.js';
+import { blindIndex } from '../utils/encryption.js';
+import {
+  buildSearchConditions, VALID_TRANSITIONS, DUPLICATE_WINDOW_MS, submissionFingerprint, followUpBucket, nextPendingDue, validateQualification,
+} from '../utils/leadRules.js';
+import { createNotification } from './notificationService.js';
 
 const DASH = config.dashboard.url;
 
@@ -22,28 +27,7 @@ async function _generateAndStoreProposalPdf(proposalData, leadNumber, req) {
 
 // ─── Status transition map ────────────────────────────────────────────────────
 
-export const VALID_TRANSITIONS = {
-  new:               ['contacted', 'qualified', 'disqualified', 'on_hold', 'archived'],
-  contacted:         ['qualified', 'proposal_draft', 'proposal_sent', 'quotation_sent', 'disqualified', 'on_hold', 'archived'],
-  qualified:         ['proposal_draft', 'proposal_sent', 'quotation_sent', 'disqualified', 'on_hold', 'archived'],
-  disqualified:      [],
-  proposal_draft:    ['proposal_sent', 'quotation_sent', 'archived'],
-  proposal_sent:     ['proposal_sent', 'proposal_viewed', 'proposal_accepted', 'proposal_declined', 'proposal_revised', 'proposal_expired', 'negotiation', 'on_hold'],
-  proposal_viewed:   ['proposal_accepted', 'proposal_declined', 'proposal_revised', 'negotiation', 'on_hold'],
-  proposal_accepted: ['quotation_sent', 'contract_sent', 'negotiation', 'won'],
-  proposal_declined: ['proposal_revised', 'lost', 'on_hold'],
-  proposal_revised:  ['proposal_sent'],
-  proposal_expired:  ['proposal_revised', 'lost', 'on_hold'],
-  quotation_sent:    ['quotation_sent', 'invoice_sent', 'contract_sent', 'negotiation', 'won', 'lost'],
-  invoice_sent:      ['invoice_sent', 'contract_sent', 'won', 'lost'],
-  negotiation:       ['proposal_sent', 'quotation_sent', 'contract_sent', 'won', 'lost', 'on_hold'],
-  contract_sent:     ['contract_signed', 'lost', 'on_hold'],
-  contract_signed:   ['won'],
-  won:               ['archived'],
-  lost:              ['on_hold', 'archived', 'new'],
-  on_hold:           ['new', 'contacted', 'qualified', 'proposal_draft', 'proposal_sent', 'negotiation'],
-  archived:          [],
-};
+export { VALID_TRANSITIONS };
 
 /**
  * The single entry point for all status changes.
@@ -74,7 +58,7 @@ export async function updateLeadStatus(lead, newStatus, note = null, changedBy =
   }
 
   const now = new Date();
-  const reviewUrl = `${DASH}/leads/${lead._id}`;
+  const reviewUrl = `${DASH}/dashboard/requests/detail/?id=${lead._id}`;
   lead.status = targetStatus;
   lead.updatedBy = changedBy;
 
@@ -153,6 +137,7 @@ export async function updateLeadStatus(lead, newStatus, note = null, changedBy =
   }
 
   lead.statusHistory.push({ status: targetStatus, pipelineStage: lead.pipelineStage, changedBy, changedAt: now, note });
+  if (current !== targetStatus) lead.logActivity('status_changed', changedBy, `Status ${current} -> ${targetStatus}`);
   await lead.save();
 
   // Fire-and-forget emails
@@ -186,6 +171,35 @@ export async function updateLeadStatus(lead, newStatus, note = null, changedBy =
       break;
   }
 
+  // Fire-and-forget in-app notifications
+  if (current !== targetStatus) {
+    if (['proposal_accepted', 'proposal_declined', 'contract_signed'].includes(targetStatus)) {
+      void createNotification({
+        tenantId: lead.tenantId,
+        audience: 'staff',
+        type: targetStatus === 'proposal_accepted' ? 'proposal_accepted' : targetStatus === 'proposal_declined' ? 'proposal_declined' : 'contract_signed',
+        title: `Lead ${lead.leadNumberFormatted}: ${targetStatus.replace(/_/g, ' ')}`,
+        message: `${lead.firstName} ${lead.lastName} — ${lead.subject}`,
+        link: `/dashboard/requests/detail/?id=${lead._id}`,
+        entityType: 'lead',
+        entityId: lead._id,
+      });
+    }
+    if (lead.email) {
+      void createNotification({
+        tenantId: lead.tenantId,
+        audience: 'user',
+        recipientEmail: lead.email,
+        type: targetStatus === 'proposal_sent' ? 'proposal_sent' : targetStatus === 'contract_sent' ? 'contract_sent' : 'lead_status',
+        title: `Inquiry ${lead.leadNumberFormatted} updated`,
+        message: `Status changed to ${targetStatus.replace(/_/g, ' ')}.`,
+        link: '/dashboard/overview',
+        entityType: 'lead',
+        entityId: lead._id,
+      });
+    }
+  }
+
   return lead;
 }
 
@@ -200,6 +214,34 @@ function looksLikeMimeInjection(...fields) {
   return fields.some((f) => typeof f === 'string' && MIME_INJECTION_PATTERN.test(f));
 }
 
+// Fields a public visitor may set. Everything else (status, priority, assignment, score,
+// notes, follow-ups, activity, tags, deletion flags...) is controlled by the server.
+const PUBLIC_LEAD_FIELDS = [
+  'firstName', 'lastName', 'email', 'phone', 'company', 'jobTitle', 'website', 'linkedIn', 'country', 'city', 'timezone',
+  'subject', 'message', 'projectType', 'budget', 'requestedBudgetAmount', 'timeline', 'requirements', 'category',
+  'preferredContactMethod', 'preferredContactTime', 'gdprConsent', 'marketingConsent', 'brand', 'customFields',
+  'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'landingPage', 'referrer', 'medium', 'campaign',
+  'referralSource',
+];
+
+function pickPublicFields(data = {}) {
+  return Object.fromEntries(PUBLIC_LEAD_FIELDS.filter((k) => data[k] !== undefined).map((k) => [k, data[k]]));
+}
+
+/**
+ * Returns a lead created in the last DUPLICATE_WINDOW_MS with the same email, message and
+ * project type, so an accidental double submit does not create a second record or email.
+ */
+export async function findRecentDuplicate(data, tenantId) {
+  const fingerprint = submissionFingerprint({ email: data.email, message: data.message, projectType: data.projectType });
+  return Lead.findOne({
+    tenantId,
+    isDeleted: false,
+    submissionFingerprint: fingerprint,
+    createdAt: { $gte: new Date(Date.now() - DUPLICATE_WINDOW_MS) },
+  });
+}
+
 export async function createLead(data, tenantId, meta = {}) {
   const { ipAddress, userAgent, source } = meta;
   // SECURITY FIX: align honeypot field with UI (hp)
@@ -209,20 +251,39 @@ export async function createLead(data, tenantId, meta = {}) {
     looksLikeMimeInjection(data.message, data.subject)
   );
   const lead = new Lead({
-    ...data,
+    ...pickPublicFields(data),
     tenantId,
     ipAddress,
     userAgent,
-    source: source || data.source || 'website',
+    source: source || 'website',
     isSpam,
     gdprConsentAt: data.gdprConsent === true || data.gdprConsent === 'true' ? new Date() : undefined,
+    submissionFingerprint: submissionFingerprint({ email: data.email, message: data.message, projectType: data.projectType }),
   });
+  lead.logActivity('lead_created', 'public', 'Enquiry submitted through the website form');
   await lead.save();
   return lead;
 }
 
-export async function getLeads(tenantId, { page = 1, limit = 20, status, priority, source, brand, sort = 'createdAt', order = 'desc', assignedTo } = {}) {
+export async function getLeads(tenantId, { page = 1, limit = 20, status, priority, source, brand, sort = 'createdAt', order = 'desc', assignedTo, dateFrom, dateTo, followUp, projectType, q } = {}) {
   const query = { tenantId, isDeleted: false };
+  const searchConditions = buildSearchConditions(q, { emailHashOf: blindIndex });
+  if (searchConditions) query.$or = searchConditions;
+  if (projectType) query.projectType = projectType;
+  if (dateFrom || dateTo) {
+    query.createdAt = {};
+    if (dateFrom) query.createdAt.$gte = new Date(dateFrom);
+    if (dateTo) query.createdAt.$lte = new Date(dateTo);
+  }
+  if (followUp) {
+    const start = new Date(); start.setHours(0, 0, 0, 0);
+    const end = new Date(); end.setHours(23, 59, 59, 999);
+    const open = { $nin: ['won', 'lost', 'archived', 'disqualified'] };
+    if (followUp === 'overdue') { query.nextFollowUp = { $lt: start }; query.status = open; }
+    else if (followUp === 'today') { query.nextFollowUp = { $gte: start, $lte: end }; query.status = open; }
+    else if (followUp === 'upcoming') { query.nextFollowUp = { $gt: end }; query.status = open; }
+    else if (followUp === 'none') { query.nextFollowUp = null; }
+  }
   if (status) query.status = status;
   if (priority) query.priority = priority;
   if (source) query.source = source;
@@ -243,7 +304,7 @@ export async function updateLead(id, tenantId, updates, updatedBy) {
     'website', 'linkedIn', 'country', 'city', 'timezone',
     'subject', 'message', 'projectType', 'budget', 'requestedBudgetAmount', 'timeline', 'requirements', 'category',
     'tags', 'labels', 'customFields', 'siteKey', 'pipelineStage',
-    'assignedTo', 'nextFollowUp', 'preferredContactMethod', 'preferredContactTime',
+    'assignedTo', 'nextFollowUp', 'preferredContactMethod', 'preferredContactTime', 'priority', 'referralSource',
     'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'landingPage', 'externalId',
   ];
 
@@ -263,12 +324,24 @@ export async function updateLead(id, tenantId, updates, updatedBy) {
     lead.notes.push({ content: internalNotes, isInternal: true, createdBy: updatedBy, createdAt: new Date() });
   }
 
-  // 3. Apply other allowed updates
+  // 3. Apply other allowed updates (recording who changed priority / assignment / follow-up date)
+  if (otherUpdates.priority !== undefined && !PRIORITY_ENUM.includes(otherUpdates.priority)) {
+    throw AppError.unprocessable(`Invalid priority: ${otherUpdates.priority}`);
+  }
+  const before = { priority: lead.priority, assignedTo: lead.assignedTo, nextFollowUp: lead.nextFollowUp ? lead.nextFollowUp.getTime() : null };
   for (const key of ALLOWED) {
     if (otherUpdates[key] !== undefined) {
       lead[key] = otherUpdates[key];
     }
   }
+
+  if (lead.priority !== before.priority) lead.logActivity('priority_changed', updatedBy, `Priority ${before.priority} -> ${lead.priority}`);
+  if (String(lead.assignedTo || '') !== String(before.assignedTo || '')) {
+    lead.assignedAt = new Date();
+    lead.logActivity('assignment_changed', updatedBy, lead.assignedTo ? 'Lead assigned to a team member' : 'Lead unassigned');
+  }
+  const afterFollowUp = lead.nextFollowUp ? lead.nextFollowUp.getTime() : null;
+  if (afterFollowUp !== before.nextFollowUp) lead.logActivity('followup_date_changed', updatedBy, afterFollowUp ? 'Next follow-up date set' : 'Next follow-up date cleared');
 
   lead.updatedBy = updatedBy;
   await lead.save();
@@ -290,12 +363,13 @@ export async function hardDeleteLead(id, tenantId, deletedBy) {
 }
 
 export async function assignLead(leadId, tenantId, assignedTo, assignedBy) {
-  const lead = await Lead.findOneAndUpdate(
-    { _id: leadId, tenantId, isDeleted: false },
-    { $set: { assignedTo, assignedAt: new Date(), updatedBy: assignedBy } },
-    { new: true }
-  );
+  const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
   if (!lead) throw AppError.notFound('Lead not found');
+  lead.assignedTo = assignedTo;
+  lead.assignedAt = new Date();
+  lead.updatedBy = assignedBy;
+  lead.logActivity('assignment_changed', assignedBy, 'Lead assigned to a team member');
+  await lead.save();
   return lead;
 }
 
@@ -303,6 +377,7 @@ export async function addNote(leadId, tenantId, content, isInternal, createdBy) 
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
   if (!lead) throw AppError.notFound('Lead not found');
   lead.notes.push({ content, isInternal: !!isInternal, createdBy, createdAt: new Date() });
+  lead.logActivity('note_added', createdBy, isInternal ? 'Internal note added' : 'Note added');
   await lead.save();
   return lead;
 }
@@ -313,8 +388,127 @@ export async function computeAndSaveScore(lead) {
   return lead;
 }
 
-export async function getLeadStats(tenantId) {
-  return Lead.getDashboardStats(tenantId);
+export async function getLeadStats(tenantId, range = {}) {
+  return Lead.getDashboardStats(tenantId, range);
+}
+
+// ─── Follow-ups ──────────────────────────────────────────────────────────────
+
+const CLOSED_STATUSES = ['won', 'lost', 'archived', 'disqualified'];
+
+function parseDue(value) {
+  const d = new Date(value);
+  if (!value || Number.isNaN(d.getTime())) throw AppError.unprocessable('dueAt must be a valid date');
+  return d;
+}
+
+function syncNextFollowUp(lead) {
+  lead.nextFollowUp = nextPendingDue(lead.followUps) || undefined;
+}
+
+export async function addFollowUp(leadId, tenantId, { dueAt, note }, by) {
+  const lead = await getLeadById(leadId, tenantId);
+  lead.followUps.push({ dueAt: parseDue(dueAt), note: note || undefined, createdBy: by });
+  syncNextFollowUp(lead);
+  lead.logActivity('followup_scheduled', by, 'Follow-up scheduled');
+  lead.updatedBy = by;
+  await lead.save();
+  return lead;
+}
+
+function findFollowUp(lead, followUpId) {
+  const fu = lead.followUps.id(followUpId);
+  if (!fu) throw AppError.notFound('Follow-up not found');
+  return fu;
+}
+
+export async function completeFollowUp(leadId, tenantId, followUpId, { note } = {}, by) {
+  const lead = await getLeadById(leadId, tenantId);
+  const fu = findFollowUp(lead, followUpId);
+  if (fu.status === 'completed') return lead; // idempotent
+  fu.status = 'completed';
+  fu.completedAt = new Date();
+  fu.completedBy = by;
+  if (note) fu.completionNote = note;
+  lead.lastContactedAt = fu.completedAt;
+  syncNextFollowUp(lead);
+  lead.logActivity('followup_completed', by, 'Follow-up completed');
+  lead.updatedBy = by;
+  await lead.save();
+  return lead;
+}
+
+export async function rescheduleFollowUp(leadId, tenantId, followUpId, { dueAt, note } = {}, by) {
+  const lead = await getLeadById(leadId, tenantId);
+  const fu = findFollowUp(lead, followUpId);
+  if (fu.status === 'completed') throw AppError.unprocessable('A completed follow-up cannot be rescheduled');
+  fu.dueAt = parseDue(dueAt);
+  fu.rescheduleCount = (fu.rescheduleCount || 0) + 1;
+  if (note !== undefined) fu.note = note || undefined;
+  syncNextFollowUp(lead);
+  lead.logActivity('followup_rescheduled', by, 'Follow-up rescheduled');
+  lead.updatedBy = by;
+  await lead.save();
+  return lead;
+}
+
+/** Follow-ups across all open leads, grouped as overdue / today / upcoming / completed (last 30 days). */
+export async function getFollowUpSummary(tenantId, { assignedTo, now = new Date() } = {}) {
+  const query = { tenantId, isDeleted: false, 'followUps.0': { $exists: true } };
+  if (assignedTo) query.assignedTo = assignedTo;
+  const leads = await Lead.find(query)
+    .select('leadNumber createdAt firstName lastName company status priority assignedTo followUps')
+    .limit(1000);
+  const since = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+  const groups = { overdue: [], today: [], upcoming: [], completed: [] };
+  for (const lead of leads) {
+    const open = !CLOSED_STATUSES.includes(lead.status);
+    for (const fu of lead.followUps) {
+      const bucket = followUpBucket(fu, now);
+      if (bucket === 'completed') {
+        if (fu.completedAt && fu.completedAt.getTime() < since) continue;
+      } else if (!open) {
+        continue;
+      }
+      groups[bucket].push({
+        leadId: lead._id,
+        leadNumber: lead.leadNumberFormatted,
+        name: `${lead.firstName} ${lead.lastName}`,
+        company: lead.company,
+        leadStatus: lead.status,
+        priority: lead.priority,
+        assignedTo: lead.assignedTo,
+        followUpId: fu._id,
+        dueAt: fu.dueAt,
+        note: fu.note,
+        completedAt: fu.completedAt,
+      });
+    }
+  }
+  const byDue = (x, y) => new Date(x.dueAt) - new Date(y.dueAt);
+  groups.overdue.sort(byDue);
+  groups.today.sort(byDue);
+  groups.upcoming.sort(byDue);
+  groups.completed.sort((x, y) => new Date(y.completedAt) - new Date(x.completedAt));
+  return { counts: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, v.length])), ...groups };
+}
+
+// ─── Qualification ───────────────────────────────────────────────────────────
+
+export async function updateQualification(leadId, tenantId, payload, by) {
+  const problems = validateQualification(payload);
+  if (problems.length) throw AppError.unprocessable('Invalid qualification', problems);
+  const lead = await getLeadById(leadId, tenantId);
+  const FIELDS = ['requirementUnderstood', 'budgetSuitability', 'feasibility', 'timelineSuitability', 'decisionMaker', 'nextAction', 'outcome'];
+  const next = { ...(lead.qualification?.toObject?.() ?? {}) };
+  for (const f of FIELDS) if (payload[f] !== undefined) next[f] = payload[f];
+  next.updatedBy = by;
+  next.updatedAt = new Date();
+  lead.qualification = next;
+  lead.logActivity('qualification_updated', by, next.outcome ? `Qualification outcome: ${next.outcome}` : 'Qualification updated');
+  lead.updatedBy = by;
+  await lead.save();
+  return lead;
 }
 
 // ─── Proposal Operations ──────────────────────────────────────────────────────
@@ -624,7 +818,7 @@ export async function forceReopenAdmin(leadId, tenantId, { note } = {}, updatedB
 
 export async function expireProposal(lead) {
   const entry = lead.proposals[lead.activeProposalVersion - 1];
-  const reviewUrl = `${DASH}/leads/${lead._id}`;
+  const reviewUrl = `${DASH}/dashboard/requests/detail/?id=${lead._id}`;
   lead.status = 'proposal_expired';
   if (entry) entry.status = 'expired';
   lead.statusHistory.push({ status: 'proposal_expired', changedAt: new Date(), note: 'Auto-expired by scheduler' });
@@ -661,4 +855,67 @@ export async function unassignLeadsForStaff(iamUserId) {
     { $unset: { assignedTo: '' } },
   );
   return { unassignedCount: result.modifiedCount ?? result.nModified ?? 0 };
+}
+
+/**
+ * Client self-service: returns only non-deleted leads belonging to the caller's
+ * verified email address within the tenant, stripping internal staff-only fields.
+ */
+export async function getMyLeads(tenantId, email) {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized) return [];
+
+  const leads = await Lead.find({
+    tenantId,
+    isDeleted: false,
+    emailHash: blindIndex(normalized),
+  }).sort({ createdAt: -1 });
+
+  return leads.map((lead) => {
+    const customFields = lead.customFields instanceof Map
+      ? Object.fromEntries(lead.customFields.entries())
+      : (lead.customFields || {});
+    const proposals = Array.isArray(lead.proposals)
+      ? lead.proposals.map((p) => ({
+          version: p.version,
+          proposalNumber: p.proposalNumber,
+          proposalUrl: p.proposalUrl,
+          accessKey: p.accessKey,
+          quotedAmount: p.quotedAmount,
+          quotedCurrency: p.quotedCurrency,
+          validUntil: p.validUntil,
+          sentAt: p.sentAt,
+          status: p.status,
+          viewCount: p.viewCount,
+          message: p.message,
+        }))
+      : [];
+
+    return {
+      id: String(lead._id),
+      leadNumberFormatted: lead.leadNumberFormatted,
+      firstName: lead.firstName,
+      lastName: lead.lastName,
+      company: lead.company,
+      subject: lead.subject,
+      message: lead.message,
+      projectType: lead.projectType,
+      budget: lead.budget,
+      requestedBudgetAmount: lead.requestedBudgetAmount,
+      timeline: lead.timeline,
+      status: lead.status,
+      pipelineStage: lead.pipelineStage,
+      proposals,
+      activeProposalVersion: lead.activeProposalVersion,
+      contractUrl: lead.contractUrl,
+      contractSentAt: lead.contractSentAt,
+      contractSignedAt: lead.contractSignedAt,
+      customFields: {
+        services: Array.isArray(customFields.services) ? customFields.services : [],
+        attachments: Array.isArray(customFields.attachments) ? customFields.attachments : [],
+      },
+      createdAt: lead.createdAt,
+      updatedAt: lead.updatedAt,
+    };
+  });
 }

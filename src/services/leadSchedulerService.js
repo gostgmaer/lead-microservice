@@ -73,7 +73,7 @@ export async function runProposalExpirySoonAlert() {
       const entry = lead.proposals[lead.activeProposalVersion - 1];
       if (!entry) continue;
       const daysRemaining = Math.ceil((new Date(lead.proposalExpiresAt) - now) / 86400000);
-      leadEmail.sendProposalExpiringSoon(lead, { proposalNumber: entry.proposalNumber, validUntil: lead.proposalExpiresAt, daysRemaining, reviewUrl: `${DASH}/leads/${lead._id}` });
+      leadEmail.sendProposalExpiringSoon(lead, { proposalNumber: entry.proposalNumber, validUntil: lead.proposalExpiresAt, daysRemaining, reviewUrl: `${DASH}/dashboard/requests/detail/?id=${lead._id}` });
     }
   } catch (err) {
     logger.error(`[scheduler] Proposal expiry-soon alert failed: ${err.message}`);
@@ -91,7 +91,7 @@ export async function runFollowUpReminders() {
         const agent = lead.assignedTo;
         if (!agent || !agent.email) continue;
         const daysSince = lead.lastContactedAt ? Math.ceil((Date.now() - new Date(lead.lastContactedAt)) / 86400000) : null;
-        leadEmail.sendFollowUpReminder(agent.email, lead, agent, { followUpDate: lead.nextFollowUp, daysSinceLastContact: daysSince, notes: lead.notes.slice(-3).map((n) => n.content).join(' | '), reviewUrl: `${DASH}/leads/${lead._id}` });
+        leadEmail.sendFollowUpReminder(agent.email, lead, agent, { followUpDate: lead.nextFollowUp, daysSinceLastContact: daysSince, notes: lead.notes.slice(-3).map((n) => n.content).join(' | '), reviewUrl: `${DASH}/dashboard/requests/detail/?id=${lead._id}` });
       } catch (err) {
         logger.error(`[scheduler] Follow-up reminder failed for ${lead._id}: ${err.message}`);
       }

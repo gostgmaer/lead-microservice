@@ -46,10 +46,10 @@ router.use(authenticate, setTenantFromUser);
 // admin listing, plus contact:manage as an explicit umbrella on every route
 // since, unlike the frontend's isSatisfied(), this middleware does no
 // manage-implies-everything wildcard resolution on its own.
-router.get('/stats', requirePermission('contact:read_all', 'contact:manage'), ctrl.getContactStats);
-router.get('/', requirePermission('contact:read_all', 'contact:manage'), validateListQuery, ctrl.listContacts);
-router.get('/:id', requirePermission('contact:read_all', 'contact:manage'), ctrl.getContactById);
-router.patch('/:id/status', requirePermission('contact:update', 'contact:manage'), validateUpdateStatus, ctrl.updateContactStatus);
-router.delete('/:id', requirePermission('contact:delete', 'contact:manage'), ctrl.deleteContact);
+router.get('/stats', requirePermission('contact:read_all', 'contact:manage', 'lead:read_all', 'lead:manage'), ctrl.getContactStats);
+router.get('/', requirePermission('contact:read_all', 'contact:manage', 'lead:read_all', 'lead:manage'), validateListQuery, ctrl.listContacts);
+router.get('/:id', requirePermission('contact:read_all', 'contact:manage', 'lead:read_all', 'lead:manage'), ctrl.getContactById);
+router.patch('/:id/status', requirePermission('contact:update', 'contact:manage', 'lead:update', 'lead:manage'), validateUpdateStatus, ctrl.updateContactStatus);
+router.delete('/:id', requirePermission('contact:delete', 'contact:manage', 'lead:delete', 'lead:manage'), ctrl.deleteContact);
 
 export default router;

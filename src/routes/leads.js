@@ -8,6 +8,7 @@
  * Mounted at: /api/leads
  */
 import { Router } from 'express';
+import { canAccessLeads, leadAccessKind, LEAD_PERMISSIONS } from '../utils/leadRules.js';
 import { authenticate, requirePermission } from '../middleware/auth.js';
 import { leadActivityLogger } from '../middleware/leadActivityLogger.js';
 import { sanitizeInput } from '../middleware/leadSanitization.js';
@@ -27,6 +28,7 @@ import {
   validateSendContract, validateMarkLost, validateHoldLead, validateReopenLead,
   validateStatusTransition, validateUpdateLead, validateSignContract,
   validateMarkWon, validateListQuery, validateAddAttachment,
+  validateAddFollowUp, validateCompleteFollowUp, validateQualificationUpdate,
 } from '../validation/leadValidation.js';
 
 const router = Router();
@@ -61,6 +63,25 @@ router.patch('/proposal/accept/:accessKey', proposalCtrl.clientAcceptProposal);
 
 router.use(authenticate, setTenantFromUser);
 
+// Client self-service route: strictly scoped to the caller's own email inside
+// the tenant (never exposes other customers' leads or internal notes).
+router.get('/mine', ctrl.listMyLeads);
+
+// ─── Staff-only access control ──────────────────────────────────────────────
+// Everything below this line exposes private enquiries. A valid login is NOT enough: customer
+// accounts live in the same tenant and hold only `lead:create` / `lead:read` for self-service,
+// and this service does not scope results per customer, so they must never reach these
+// handlers. Reads need `lead:read_all`, writes `lead:update`, deletes `lead:delete`
+// (`lead:manage` grants all three). Enforced here for every route so a new route cannot be
+// added without a check.
+const leadGuard = (kind) => (req, res, next) => {
+  if (!req.user) return res.status(401).json({ success: false, message: 'Access denied. Authentication required' });
+  if (canAccessLeads({ kind, permissions: req.user.permissions, roles: req.user.roles })) return next();
+  return res.status(403).json({ success: false, message: `Access denied. Required permission: ${LEAD_PERMISSIONS[kind].join(' or ')}` });
+};
+const guardDelete = leadGuard('delete');
+router.use((req, res, next) => leadGuard(leadAccessKind(req.method))(req, res, next));
+
 // Stats & analytics (static — before /:id)
 router.get('/stats', ctrl.getStats);
 router.get('/proposals/stats', proposalCtrl.getProposalStats);
@@ -71,10 +92,11 @@ router.get('/', validateListQuery, ctrl.listLeads);
 router.get('/export', ctrl.exportLeads);
 router.get('/search', ctrl.searchLeads);
 router.get('/follow-up', ctrl.getFollowUpLeads);
+router.get('/follow-ups/summary', ctrl.getFollowUpSummary);
 
 // Bulk operations
 router.post('/bulk-update', validateBulkUpdate, ctrl.bulkUpdate);
-router.post('/bulk-delete', validateBulkUpdate, ctrl.bulkDelete);
+router.post('/bulk-delete', guardDelete, validateBulkUpdate, ctrl.bulkDelete);
 
 // CSV import
 router.post('/import', csvUpload.single('file'), handleUploadErrors, importExportCtrl.importLeads);
@@ -92,6 +114,12 @@ router.get('/:id', ctrl.getLeadById);
 router.patch('/:id', validateUpdateLead, ctrl.updateLead);
 router.delete('/:id', ctrl.deleteLead);
 router.get('/:id/score', ctrl.getLeadScore);
+
+// Follow-ups and qualification
+router.post('/:id/follow-ups', validateAddFollowUp, ctrl.addFollowUp);
+router.patch('/:id/follow-ups/:followUpId/complete', validateCompleteFollowUp, ctrl.completeFollowUp);
+router.patch('/:id/follow-ups/:followUpId/reschedule', validateAddFollowUp, ctrl.rescheduleFollowUp);
+router.patch('/:id/qualification', validateQualificationUpdate, ctrl.updateQualification);
 
 // Notes & communication
 router.post('/:id/notes', validateAddNote, ctrl.addNote);

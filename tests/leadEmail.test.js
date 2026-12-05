@@ -1,0 +1,88 @@
+/**
+ * Email delivery tracking against a local stand-in for the email microservice.
+ * Runs in its own process (node --test isolates files), so env set here applies
+ * before the config module is loaded.
+ */
+import http from 'node:http';
+import { test, before, after, beforeEach, mock } from 'node:test';
+import assert from 'node:assert/strict';
+
+let server;
+let behaviour; // (attempt) => HTTP status
+let requests;
+let Lead;
+let email;
+
+before(async () => {
+  server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      requests.push({ url: req.url, key: req.headers['x-idempotency-key'], body });
+      const status = behaviour(requests.length);
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(status < 400 ? { success: true } : { success: false, message: 'provider down' }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  process.env.EMAIL_SERVICE_URL = `http://127.0.0.1:${server.address().port}`;
+  process.env.ADMIN_EMAIL = 'admin@test.example';
+  process.env.LEAD_EMAIL_RETRY_DELAY_MS = '5';
+  Lead = (await import('../src/models/Lead.js')).default;
+  email = await import('../src/services/leadEmailService.js');
+});
+
+after(async () => { await new Promise((r) => server.close(r)); });
+
+let logged;
+beforeEach(() => {
+  requests = [];
+  logged = [];
+  mock.restoreAll();
+  mock.method(Lead, 'updateOne', async (filter, update) => { logged.push({ filter, entry: update.$push.emailLog }); return {}; });
+});
+
+function makeLead(n = 7) {
+  const lead = new Lead({ tenantId: 't1', firstName: 'Asha', lastName: 'Roy', email: 'asha@example.com', subject: 'Enquiry', message: 'We need help with automation please.' });
+  lead.leadNumber = n;
+  return lead;
+}
+
+test('successful send is recorded as sent after one attempt', async () => {
+  behaviour = () => 200;
+  await email.sendLeadReceived(makeLead());
+  assert.equal(requests.length, 1);
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].entry.kind, 'customer_acknowledgement');
+  assert.equal(logged[0].entry.status, 'sent');
+  assert.equal(logged[0].entry.attempts, 1);
+});
+
+test('a transient provider failure is retried once and then recorded as sent', async () => {
+  behaviour = (attempt) => (attempt === 1 ? 503 : 200);
+  await email.sendAdminLeadNotification(makeLead());
+  assert.equal(requests.length, 2);
+  assert.equal(logged[0].entry.kind, 'admin_notification');
+  assert.equal(logged[0].entry.status, 'sent');
+  assert.equal(logged[0].entry.attempts, 2);
+});
+
+test('persistent failure is recorded as failed, never throws, and never touches the lead itself', async () => {
+  behaviour = () => 500;
+  const lead = makeLead();
+  await assert.doesNotReject(() => email.sendLeadReceived(lead));
+  assert.equal(requests.length, 2); // original attempt + one retry
+  assert.equal(logged[0].entry.status, 'failed');
+  assert.equal(logged[0].entry.attempts, 2);
+  assert.ok(logged[0].entry.error.length > 0);
+  assert.equal(lead.status, 'new');
+});
+
+test('idempotency key is unique per enquiry, so a repeat customer still gets an acknowledgement', async () => {
+  behaviour = () => 200;
+  await email.sendLeadReceived(makeLead(7));
+  await email.sendLeadReceived(makeLead(8));
+  assert.notEqual(requests[0].key, requests[1].key);
+  assert.match(requests[0].key, /-7$/);
+  assert.match(requests[1].key, /-8$/);
+});

@@ -1,6 +1,6 @@
 import { body, query, validationResult } from 'express-validator';
 import { sendError } from '../utils/responseHelper.js';
-import { STATUS_ENUM, BUDGET_ENUM, TIMELINE_ENUM, PROJECT_TYPE_ENUM, CONTACT_METHOD_ENUM, BRAND_ENUM } from '../models/Lead.js';
+import { STATUS_ENUM, BUDGET_ENUM, TIMELINE_ENUM, PROJECT_TYPE_ENUM, CONTACT_METHOD_ENUM, BRAND_ENUM, PRIORITY_ENUM } from '../models/Lead.js';
 
 // gmail_remove_subaddress/gmail_remove_dots default to true, which would
 // silently collapse kishor+124@gmail.com to kishor@gmail.com — breaking the
@@ -47,6 +47,9 @@ export const validateSubmitLead = [
   body('website').optional().isURL({ require_protocol: false }).withMessage('Invalid website URL'),
   body('brand').optional().isIn(BRAND_ENUM).withMessage('Invalid brand value'),
   body('customFields').optional().isObject(),
+  body('referralSource').optional().isString().isLength({ max: 200 }).withMessage('referralSource must be up to 200 characters'),
+  body('landingPage').optional().isString().isLength({ max: 500 }),
+  body('referrer').optional().isString().isLength({ max: 500 }),
   handleValidationErrors,
 ];
 
@@ -144,6 +147,25 @@ export const validateUpdateLead = [
   body('nextFollowUp').optional().isISO8601().toDate(),
   body('tags').optional().isArray(),
   body('assignedTo').optional().isMongoId(),
+  body('priority').optional().isIn(PRIORITY_ENUM).withMessage('Invalid priority'),
+  body('referralSource').optional().isString().isLength({ max: 200 }),
+  handleValidationErrors,
+];
+
+export const validateAddFollowUp = [
+  body('dueAt').isISO8601().withMessage('dueAt must be a valid date'),
+  body('note').optional({ nullable: true }).isString().isLength({ max: 1000 }).withMessage('note must be up to 1000 characters'),
+  handleValidationErrors,
+];
+
+export const validateCompleteFollowUp = [
+  body('note').optional({ nullable: true }).isString().isLength({ max: 1000 }),
+  handleValidationErrors,
+];
+
+export const validateQualificationUpdate = [
+  body('requirementUnderstood').optional().isBoolean().withMessage('requirementUnderstood must be true or false'),
+  body('nextAction').optional().isString().isLength({ max: 500 }),
   handleValidationErrors,
 ];
 
@@ -177,6 +199,11 @@ export const validateListQuery = [
   query('limit').optional().isInt({ min: 1, max: 200 }).toInt(),
   query('status').optional().isIn(STATUS_ENUM),
   query('priority').optional().isIn(['low', 'medium', 'high', 'urgent']),
+  query('q').optional().isString().isLength({ max: 100 }),
+  query('dateFrom').optional().isISO8601().withMessage('dateFrom must be a valid date'),
+  query('dateTo').optional().isISO8601().withMessage('dateTo must be a valid date'),
+  query('followUp').optional().isIn(['overdue', 'today', 'upcoming', 'none']),
+  query('projectType').optional().isIn(PROJECT_TYPE_ENUM),
   query('brand').optional().isIn(BRAND_ENUM),
   query('sort').optional().isIn(['createdAt', 'updatedAt', 'score', 'priority']),
   query('order').optional().isIn(['asc', 'desc']),
