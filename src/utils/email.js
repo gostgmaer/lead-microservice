@@ -31,11 +31,22 @@ const APP_NAME = config.app.name || 'EasyDev';
 export const sendEmail = async (options) => {
   try {
 		// Normalise: notification service uses `template`, not `templateId`
-		const { templateId, path, idempotencyKey, ...rest } = options;
+		const { templateId, path, idempotencyKey, senderChannel = 'noreply', ...rest } = options;
 		const template = options.template ?? templateId;
-		const payload = { ...rest, template };
+		const senders = config.email.senders || {};
+		const preset = senders[senderChannel] || senders.noreply || {};
+		const from = (rest.from || preset.from || '').trim();
+		const fromName = (rest.fromName || preset.fromName || APP_NAME).trim();
+		const replyTo = (rest.replyTo || (senderChannel === 'noreply' ? senders.contact?.from : '') || '').trim();
+		const payload = {
+			...rest,
+			template,
+			...(from ? { from } : {}),
+			...(fromName ? { fromName } : {}),
+			...(replyTo ? { replyTo } : {}),
+		};
 
-		console.log("Email send:", { to: payload.to, template: payload.template });
+		console.log("Email send:", { to: payload.to, from: payload.from, template: payload.template });
 
 		// These flows (newsletter, onboarding) have no per-request tenant to
 		// draw from — fall back to the platform default. Soft, not required:
@@ -56,6 +67,9 @@ export const sendEmail = async (options) => {
 			"x-app-url": config.dashboard.url,
 			"x-path": path || "/dashboard",
 			"x-idempotency-key": resolvedIdempotencyKey,
+			...(from ? { "x-from-email": from } : {}),
+			...(fromName ? { "x-from-name": fromName } : {}),
+			...(replyTo ? { "x-reply-to": replyTo } : {}),
 		};
 
 		const response = await axios.post(EMAIL_SERVICE_URL, payload, {

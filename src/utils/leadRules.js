@@ -121,7 +121,16 @@ export function buildSearchConditions(q, { emailHashOf } = {}) {
   if (numberMatch) conditions.push({ leadNumber: parseInt(numberMatch[1], 10) });
 
   const words = clean.split(/\s+/);
-  if (words.length === 2) conditions.push({ firstName: rx(words[0]), lastName: rx(words[1]) });
+  // Match multi-word names ("First Last" as well as "QA Full E2E 179..." or "John Paul Smith")
+  if (words.length >= 2) {
+    const splitLimit = Math.min(words.length, 5);
+    for (let i = 1; i < splitLimit; i++) {
+      conditions.push({
+        firstName: rx(words.slice(0, i).join(' ')),
+        lastName: rx(words.slice(i).join(' ')),
+      });
+    }
+  }
 
   if (clean.includes('@') && typeof emailHashOf === 'function') {
     const hash = emailHashOf(clean);

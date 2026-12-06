@@ -86,3 +86,22 @@ test('idempotency key is unique per enquiry, so a repeat customer still gets an 
   assert.match(requests[0].key, /-7$/);
   assert.match(requests[1].key, /-8$/);
 });
+
+test('routes sender identity per scenario (contact, updates, notifications, noreply)', async () => {
+  behaviour = () => 200;
+  const lead = makeLead(9);
+  await email.sendLeadReceived(lead);
+  await email.sendAdminLeadNotification(lead);
+  await email.sendProjectUpdate({ _id: 'p1', title: 'Portal', clientEmail: 'asha@example.com', clientName: 'Asha', projectNumberFormatted: 'PRJ-1', tenantId: 't1' }, { title: 'Done', summary: 'Shipped' });
+  await email.sendProposalAccepted(lead, 'Agent');
+
+  const sent = requests.map((r) => JSON.parse(r.body));
+  assert.equal(sent[0].from, 'contact@easydev.in');
+  assert.equal(sent[0].replyTo, 'contact@easydev.in');
+  assert.equal(sent[1].from, 'notifications@easydev.in');
+  assert.equal(sent[1].replyTo, 'asha@example.com');
+  assert.equal(sent[2].from, 'updates@easydev.in');
+  assert.equal(sent[2].replyTo, 'contact@easydev.in');
+  assert.equal(sent[3].from, 'noreply@easydev.in');
+  assert.equal(sent[3].replyTo, 'contact@easydev.in');
+});

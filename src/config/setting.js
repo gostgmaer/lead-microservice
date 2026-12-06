@@ -16,6 +16,24 @@ const config = {
 		serviceUrl: process.env.EMAIL_SERVICE_URL || "http://localhost:4001",
 		apiKey: process.env.EMAIL_SERVICE_API_KEY || "",
 		adminEmail: process.env.ADMIN_EMAIL || "admin@example.com",
+		senders: {
+			contact: {
+				from: (process.env.EMAIL_FROM_CONTACT || "contact@easydev.in").trim(),
+				fromName: (process.env.EMAIL_FROM_CONTACT_NAME || "EasyDev Contact").trim(),
+			},
+			updates: {
+				from: (process.env.EMAIL_FROM_UPDATES || "updates@easydev.in").trim(),
+				fromName: (process.env.EMAIL_FROM_UPDATES_NAME || "EasyDev Project Updates").trim(),
+			},
+			notifications: {
+				from: (process.env.EMAIL_FROM_NOTIFICATIONS || "notifications@easydev.in").trim(),
+				fromName: (process.env.EMAIL_FROM_NOTIFICATIONS_NAME || "EasyDev Notifications").trim(),
+			},
+			noreply: {
+				from: (process.env.EMAIL_FROM_NOREPLY || "noreply@easydev.in").trim(),
+				fromName: (process.env.EMAIL_FROM_NOREPLY_NAME || "EasyDev").trim(),
+			},
+		},
 	},
 	auth: {
 		// IAM_SERVICE_URL is the platform-wide name (gateway/support-ai/etc. all

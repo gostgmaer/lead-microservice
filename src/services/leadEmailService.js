@@ -48,10 +48,48 @@ async function _recordDelivery(lead, kind, ok, attempts, error) {
   }
 }
 
+// Scenario-specific sender identities mapped uniformly by purpose so
+// notification-service stamps the appropriate EasyDev sender for each flow.
+export const EMAIL_SCENARIO_SENDER = {
+  [LEAD_RECEIVED]: 'contact',
+  [LEAD_CONTACT_REPLY]: 'contact',
+  [PROJECT_PROPOSAL_EMAIL]: 'contact',
+  [LEAD_CONTRACT_SENT]: 'contact',
+  [LEAD_PROPOSAL_DECLINED_ACK]: 'contact',
+  [LEAD_STATUS_CHANGED]: 'updates',
+  PROJECT_CREATED: 'updates',
+  PROJECT_UPDATE: 'updates',
+  MILESTONE_COMPLETED: 'updates',
+  [LEAD_ADMIN_NOTIFICATION]: 'notifications',
+  [LEAD_FOLLOW_UP_REMINDER]: 'notifications',
+  [LEAD_ADMIN_PROPOSAL_ACCEPTED]: 'notifications',
+  [LEAD_ADMIN_PROPOSAL_DECLINED]: 'notifications',
+  [LEAD_PROPOSAL_EXPIRING]: 'notifications',
+  [LEAD_PROPOSAL_EXPIRED]: 'notifications',
+  [LEAD_WON_NOTIFICATION]: 'notifications',
+  [LEAD_LOST_NOTIFICATION]: 'notifications',
+  [LEAD_PROPOSAL_ACCEPTED]: 'noreply',
+  [LEAD_CONTRACT_SIGNED]: 'noreply',
+};
+
+export function resolveSenderForScenario(template, opts = {}) {
+  const senders = config.email.senders || {};
+  const channel = opts.senderChannel || EMAIL_SCENARIO_SENDER[template] || 'noreply';
+  const preset = senders[channel] || senders.noreply || {};
+  const from = (opts.from || preset.from || '').trim();
+  const fromName = (opts.fromName || preset.fromName || APP_NAME).trim();
+  const contactFrom = (senders.contact?.from || '').trim();
+  // Customer-facing update & noreply emails direct replies to contact@easydev.in unless overridden.
+  const defaultReplyTo = channel === 'notifications' ? '' : contactFrom;
+  const replyTo = (opts.replyTo !== undefined ? opts.replyTo : defaultReplyTo || '').trim();
+  return { channel, ...(from ? { from } : {}), ...(fromName ? { fromName } : {}), ...(replyTo ? { replyTo } : {}) };
+}
+
 async function _dispatch(to, template, data, tenantId, opts = {}) {
   const { lead, kind } = opts;
   const tracked = !!(lead && kind);
   const resolvedTenant = tenantId || config.tenant.defaultTenantId || '';
+  const sender = resolveSenderForScenario(template, opts);
   // Include the lead number: a repeat customer's second enquiry is a different email and
   // must not be treated as a duplicate of their first.
   const idempotencyKey = `${template.toLowerCase()}-${resolvedTenant}-${to}${lead?.leadNumber ? `-${lead.leadNumber}` : ''}`;
@@ -62,11 +100,21 @@ async function _dispatch(to, template, data, tenantId, opts = {}) {
 
   while (attempts < maxAttempts && !ok) {
     attempts += 1;
-    logger.info(`[leadEmail] Dispatching ${template} to ${to} (attempt ${attempts})`, { idempotencyKey });
+    logger.info(`[leadEmail] Dispatching ${template} to ${to} via ${sender.from || 'default'} (attempt ${attempts})`, { idempotencyKey });
     try {
       const result = await apiCall(
         `${URL}/email/send`,
-        { method: 'POST', data: { to, template, data } },
+        {
+          method: 'POST',
+          data: {
+            to,
+            template,
+            data,
+            ...(sender.from ? { from: sender.from } : {}),
+            ...(sender.fromName ? { fromName: sender.fromName } : {}),
+            ...(sender.replyTo ? { replyTo: sender.replyTo } : {}),
+          },
+        },
         {
           headers: {
             'Content-Type': 'application/json',
@@ -76,6 +124,9 @@ async function _dispatch(to, template, data, tenantId, opts = {}) {
             'x-app-url': DASH,
             'x-path': '/dashboard',
             'x-idempotency-key': idempotencyKey,
+            ...(sender.from ? { 'x-from-email': sender.from } : {}),
+            ...(sender.fromName ? { 'x-from-name': sender.fromName } : {}),
+            ...(sender.replyTo ? { 'x-reply-to': sender.replyTo } : {}),
           },
         },
       );
@@ -119,7 +170,7 @@ export function sendAdminLeadNotification(lead) {
     source: lead.source, priority: lead.priority, score: lead.score,
     ipAddress: lead.ipAddress, submittedAt: lead.createdAt,
     reviewUrl: `${DASH}/dashboard/requests/detail/?id=${lead._id}`,
-  }, lead.tenantId, { lead, kind: 'admin_notification' });
+  }, lead.tenantId, { lead, kind: 'admin_notification', replyTo: lead.email });
 }
 
 // ─── Communication ────────────────────────────────────────────────────────────
@@ -129,7 +180,7 @@ export function sendContactReply(lead, { subject, message, agentName, agentEmail
     firstName: lead.firstName, lastName: lead.lastName,
     leadNumber: lead.leadNumberFormatted, subject, message,
     agentName, agentEmail, agentTitle,
-  }, lead.tenantId);
+  }, lead.tenantId, { ...(agentEmail ? { replyTo: agentEmail } : {}) });
 }
 
 export function sendStatusChanged(lead, { oldStatus, newStatus, note, agentName, ctaUrl }) {
@@ -222,11 +273,11 @@ export function sendContractSigned(lead, agentName) {
     _dispatch(lead.email, LEAD_CONTRACT_SIGNED, {
       firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
       projectName: lead.subject, contractSignedAt: lead.contractSignedAt, agentName,
-    }, lead.tenantId),
+    }, lead.tenantId, { senderChannel: 'noreply' }),
     _dispatch(ADMIN, LEAD_CONTRACT_SIGNED, {
       firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
       projectName: lead.subject, contractSignedAt: lead.contractSignedAt, agentName,
-    }, lead.tenantId)
+    }, lead.tenantId, { senderChannel: 'notifications' })
   ]);
 }
 

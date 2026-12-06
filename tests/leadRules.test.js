@@ -98,6 +98,8 @@ test('search recognises lead numbers, full names and emails', () => {
   assert.ok(buildSearchConditions('L-7').some((c) => c.leadNumber === 7));
   const byName = buildSearchConditions('Asha Roy');
   assert.ok(byName.some((c) => c.firstName && c.lastName));
+  const byMultiWord = buildSearchConditions('QA Full E2E 1796565569608');
+  assert.ok(byMultiWord.some((c) => c.firstName?.$regex === 'QA' && c.lastName?.$regex === 'Full E2E 1796565569608'));
   const byEmail = buildSearchConditions('Asha@Example.com', { emailHashOf: blindIndex });
   assert.ok(byEmail.some((c) => c.emailHash === blindIndex('asha@example.com')));
   assert.equal(buildSearchConditions('   '), null);
