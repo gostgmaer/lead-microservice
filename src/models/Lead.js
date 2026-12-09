@@ -40,7 +40,10 @@ export const BRAND_ENUM = ['easydev', 'kishor'];
 const proposalSchema = new mongoose.Schema({
   version:         { type: Number, required: true },
   proposalNumber:  { type: String },
+  documentType:    { type: String, enum: ['proposal', 'quotation', 'invoice', 'contract'], default: 'proposal' },
   proposalUrl:     { type: String, required: true },
+  signedPdfUrl:    { type: String },
+  documentSha256:  { type: String },
   accessKey:       { type: String, unique: true, sparse: true }, // Secure unguessable token for public viewing
   quotedAmount:    { type: Number },
   quotedCurrency:  { type: String, default: 'USD' },
@@ -61,10 +64,27 @@ const proposalSchema = new mongoose.Schema({
   revisionNote:    { type: String },
   message:         { type: String },
   attachmentName:  { type: String },
-  acceptedAt:      { type: Date },
-  acceptedIp:      { type: String },
+  acceptedAt:        { type: Date },
+  acceptedIp:        { type: String },
   acceptedUserAgent: { type: String },
+  acceptedSignature: { type: String },
+  acceptedConsent:   { type: Boolean, default: false },
   createdAt:       { type: Date, default: Date.now },
+}, { _id: true });
+
+const invoiceSchema = new mongoose.Schema({
+  version:        { type: Number, required: true },
+  invoiceNumber:  { type: String, required: true },
+  invoiceUrl:     { type: String, required: true },
+  quotedAmount:   { type: Number },
+  quotedCurrency: { type: String, default: 'USD' },
+  invoiceStatus:  { type: String, enum: ['unpaid', 'paid', 'partial', 'Unpaid', 'Paid', 'Partial'], default: 'Unpaid' },
+  dueDate:        { type: Date },
+  sentAt:         { type: Date, default: Date.now },
+  sentBy:         { type: String },
+  message:        { type: String },
+  attachmentName: { type: String },
+  breakdown:      { type: mongoose.Schema.Types.Mixed },
 }, { _id: true });
 
 const noteSchema = new mongoose.Schema({
@@ -217,6 +237,11 @@ const leadSchema = new mongoose.Schema(
     contractSentBy:   { type: String },
     contractSignedAt: { type: Date },
     contractNote:     { type: String },
+
+    invoices:         { type: [invoiceSchema], default: [] },
+    invoiceUrl:       { type: String },
+    invoiceNumber:    { type: String },
+    invoiceSentAt:    { type: Date },
 
     source:      { type: String, enum: SOURCE_ENUM, default: 'website' },
     // Brand/site of origin — defaults to easydev; portfolio submissions set 'kishor'.

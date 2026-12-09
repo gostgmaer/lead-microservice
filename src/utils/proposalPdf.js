@@ -1,18 +1,14 @@
 /**
  * Server-side document generator (pdfkit, pure-JS — runs on node:20-alpine).
  *
- * One engine, four document types sharing the same data model + renderer:
- *   • proposal   — full EasyDEV "Static Website + Managed Hosting" proposal
- *   • quotation  — short commercial quote (line items + GST + grand total)
- *   • invoice    — billing document (invoice #, due date, amount due, bank details)
- *   • contract   — service agreement for signature (parties, terms, signatures)
+ * One engine, four document types sharing a single normalized data model + renderer:
+ *   • proposal   — full EasyDev scoped solution, SLA & commercial proposal
+ *   • quotation  — concise commercial quote (line items, tax summary, amount in words, sign-off)
+ *   • invoice    — statutory billing invoice (SAC, GST/tax breakdown, bank/UPI details, status)
+ *   • contract   — Master Service Agreement for dual-party / e-signature execution
  *
- * Dispatch on data.documentType (default "proposal"). Pass as little as
- * { client, company, development|quotedAmount } and demo defaults fill the rest;
- * all totals are computed so the document always reconciles.
- *
- * CURRENCY: pdfkit Helvetica renders $, €, £ but NOT ₹ — INR shows as "Rs " by
- * default. Set env PROPOSAL_PDF_FONT to a Unicode TTF for a real ₹.
+ * Supports optional Unicode TTF fonts (DejaVuSans) for native ₹ glyph rendering
+ * and attaches an ESIGN Verification Certificate when `signatureCertificate` is provided.
  */
 import fs from "fs";
 import PDFDocument from "pdfkit";
@@ -24,10 +20,28 @@ const FAINT = "#9ca3af";
 const ACCENT = "#4338ca";
 const SOFT = "#eef2ff";
 const LINE = "#e5e7eb";
+const GREEN = "#047857";
+const GREEN_SOFT = "#ecfdf5";
 
-// ─── Optional Unicode font (enables a real ₹) ─────────────────────────────────
-const UNICODE_FONT_PATH = process.env.PROPOSAL_PDF_FONT || "";
-const HAS_UNICODE_FONT = Boolean(UNICODE_FONT_PATH && fs.existsSync(UNICODE_FONT_PATH));
+// ─── Unicode font resolution (enables native ₹ and international symbols) ───
+const FONT_CANDIDATES = [
+	process.env.PROPOSAL_PDF_FONT || "",
+	"/usr/share/fonts/ttf-dejavu/DejaVuSans.ttf",
+	"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+	"C:/Windows/Fonts/arial.ttf",
+].filter(Boolean);
+
+const BOLD_FONT_CANDIDATES = [
+	process.env.PROPOSAL_PDF_FONT_BOLD || "",
+	"/usr/share/fonts/ttf-dejavu/DejaVuSans-Bold.ttf",
+	"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+	"C:/Windows/Fonts/arialbd.ttf",
+].filter(Boolean);
+
+const UNICODE_FONT_PATH = FONT_CANDIDATES.find((p) => fs.existsSync(p)) || "";
+const UNICODE_BOLD_PATH = BOLD_FONT_CANDIDATES.find((p) => fs.existsSync(p)) || UNICODE_FONT_PATH;
+const HAS_UNICODE_FONT = Boolean(UNICODE_FONT_PATH);
+
 const CURRENCY_SYMBOLS = { USD: "$", EUR: "€", GBP: "£", AED: "AED ", AUD: "A$", CAD: "C$", SGD: "S$" };
 function currencyPrefix(code) {
 	if (code === "INR") return HAS_UNICODE_FONT ? "₹" : "Rs ";
@@ -36,50 +50,217 @@ function currencyPrefix(code) {
 
 const DOC_TYPES = new Set(["proposal", "quotation", "invoice", "contract"]);
 const DOC_LABELS = { proposal: "Proposal", quotation: "Quotation", invoice: "Invoice", contract: "Service Agreement" };
-const DOC_PREFIX = { proposal: "EZD-P", quotation: "EZD-Q", invoice: "EZD-INV", contract: "EZD-C" };
+const DOC_PREFIX = { proposal: "P", quotation: "Q", invoice: "INV", contract: "SA" };
 
-// ─── Defaults ─────────────────────────────────────────────────────────────────
+// ─── Agency Defaults (override cleanly via env vars) ──────────────────────────
 const DEFAULT_AGENCY = {
-	name: "EasyDEV",
-	founder: "Kishor Sarkar",
-	title: "Founder",
-	email: "info@easydev.in",
-	phone: "",
-	website: "https://easydev.in",
-	city: "Suri",
-	country: "India",
-	gstin: "",
-	bank: "",
+	name: process.env.AGENCY_NAME || process.env.APP_NAME || "EasyDev",
+	founder: process.env.AGENCY_FOUNDER || "Kishor Sarkar",
+	title: process.env.AGENCY_TITLE || "Founder",
+	email: process.env.AGENCY_EMAIL || process.env.PUBLIC_CONTACT_EMAIL || "contact@easydev.in",
+	phone: process.env.AGENCY_PHONE || "",
+	website: process.env.AGENCY_WEBSITE || "https://easydev.in",
+	city: process.env.AGENCY_CITY || "Suri",
+	country: process.env.AGENCY_COUNTRY || "India",
+	gstin: process.env.AGENCY_GSTIN || "",
+	pan: process.env.AGENCY_PAN || "",
+	sacCode: process.env.AGENCY_SAC_CODE || "998314",
+	bank: process.env.AGENCY_BANK_DETAILS || "",
+	upiId: process.env.AGENCY_UPI_ID || "",
 };
+
+// ─── Project-Type Specific Copy & Deliverables ────────────────────────────────
+const PROJECT_TYPE_PROFILES = {
+	website: {
+		label: "Custom Business Website",
+		subtitle: "Digital Web Platform Proposal",
+		letterFocus: "design, responsive engineering, deployment, and long-term management of your custom web platform",
+		defaultDeliverables: "Up to 5–8 responsive pages with CMS, SEO, and contact automation",
+		defaultTimeline: "2–4 weeks",
+		overviewIncludes: [
+			"Responsive UI/UX design tailored to your brand",
+			"Frontend implementation with modern performance optimization",
+			"Lead capture, form validation & automated email notifications",
+			"Technical SEO setup (metadata, sitemap, structured schema)",
+			"Managed HTTPS cloud deployment & CDN security",
+		],
+		hostingIncludes: [
+			"Managed cloud runtime & automated SSL renewal",
+			"Uptime health monitoring & error alerting",
+			"Domain DNS management & email routing",
+		],
+	},
+	webapp: {
+		label: "Custom Web Application & Portal",
+		subtitle: "Full-Stack Web Application Proposal",
+		letterFocus: "architecture, full-stack development, authentication, API integration, and managed operation of your web application",
+		defaultDeliverables: "Multi-module full-stack web application with role-based access & dashboard",
+		defaultTimeline: "2–4 months",
+		overviewIncludes: [
+			"System architecture & relational/document database schema design",
+			"Role-based authentication, session security & audit logging",
+			"Interactive frontend workflows & admin/client portal views",
+			"REST/webhook integrations & automated notifications",
+			"Automated testing, CI/CD pipeline & production cloud deployment",
+		],
+		hostingIncludes: [
+			"Containerized application & database hosting",
+			"Automated daily backups, TLS certificates & log monitoring",
+			"Zero-downtime staging & production deployment pipeline",
+		],
+	},
+	ecommerce: {
+		label: "E-Commerce Platform",
+		subtitle: "Commerce & Payments Engineering Proposal",
+		letterFocus: "design, storefront engineering, checkout integration, inventory workflows, and managed hosting of your commerce platform",
+		defaultDeliverables: "Full storefront, cart, payment gateway integration & order management admin",
+		defaultTimeline: "3–5 months",
+		overviewIncludes: [
+			"Mobile-first product catalog, search & filtering UI",
+			"Cart, checkout flow & Razorpay/Stripe payment gateway webhooks",
+			"Order lifecycle, transactional email receipts & invoice tracking",
+			"Admin inventory, pricing, coupons & fulfillment dashboard",
+			"PCI-conscious checkout security & performance optimization",
+		],
+		hostingIncludes: [
+			"High-availability storefront & database hosting",
+			"Payment webhook monitoring, SSL & CDN edge caching",
+			"Scheduled backups & traffic-spike autoscaling readiness",
+		],
+	},
+	mobile: {
+		label: "Mobile Application (iOS & Android)",
+		subtitle: "Cross-Platform Mobile Engineering Proposal",
+		letterFocus: "UI/UX prototyping, cross-platform mobile development, backend API integration, and app store readiness of your mobile application",
+		defaultDeliverables: "Cross-platform mobile app (iOS & Android) backed by cloud APIs & push alerts",
+		defaultTimeline: "3–6 months",
+		overviewIncludes: [
+			"Native-feel UI/UX screens & gesture navigation",
+			"Secure token auth, biometric/OTP support & offline caching",
+			"Backend REST API integration & push notification pipeline",
+			"Cross-device QA testing across iOS and Android viewports",
+			"App Store & Google Play submission packaging & handover",
+		],
+		hostingIncludes: [
+			"Backend API & push notification worker infrastructure",
+			"Crash/telemetry alerting & encrypted storage",
+			"SSL pinning / API gateway security & database backups",
+		],
+	},
+	ai_agents: {
+		label: "Autonomous AI Agents & Workflows",
+		subtitle: "AI Agent Systems & Automation Proposal",
+		letterFocus: "architecture, prompt/tool engineering, guardrail orchestration, evaluation, and managed hosting of your autonomous AI agent platform",
+		defaultDeliverables: "Production AI agent orchestration, tool connectors, guardrails & observability dashboard",
+		defaultTimeline: "2–4 months",
+		overviewIncludes: [
+			"Agent workflow & state-machine orchestration design",
+			"Tool-calling connectors (CRM, email, databases, webhooks)",
+			"Retrieval (RAG) indexing, prompt versioning & hallucination guardrails",
+			"Token usage tracking, latency monitoring & dead-letter fallback handling",
+			"Human-in-the-loop approval UI & evaluation test harness",
+		],
+		hostingIncludes: [
+			"Managed API workers, vector store & Redis queue infrastructure",
+			"Model-provider failover routing & rate/cost budget alerts",
+			"Audit logs, encrypted secrets & uptime monitoring",
+		],
+	},
+	ai_automation: {
+		label: "AI Workflow & Process Automation",
+		subtitle: "Intelligent Process Automation Proposal",
+		letterFocus: "design, pipeline engineering, LLM classification/extraction, and reliable deployment of your business workflow automation",
+		defaultDeliverables: "Automated AI pipelines with queue retries, webhook triggers & admin visibility",
+		defaultTimeline: "1–3 months",
+		overviewIncludes: [
+			"Business process mapping & deterministic/AI hybrid pipeline design",
+			"Document parsing, email/ticket triage & structured data extraction",
+			"Asynchronous queue workers with idempotent retries & alerting",
+			"Audit dashboard for exception handling & throughput metrics",
+			"End-to-end verification tests & production deployment",
+		],
+		hostingIncludes: [
+			"Queue workers, Redis & cloud API runtime",
+			"Structured failure alerting & dead-letter replay tooling",
+			"Encrypted credentials & periodic model accuracy reviews",
+		],
+	},
+	api_integration: {
+		label: "API & Systems Integration",
+		subtitle: "Backend Integration Architecture Proposal",
+		letterFocus: "design, resilient middleware development, data synchronization, and monitoring of your systems integration",
+		defaultDeliverables: "Bidirectional API gateway/sync services with schema validation & retry queues",
+		defaultTimeline: "1–2 months",
+		overviewIncludes: [
+			"API contract mapping, idempotency keys & payload validation",
+			"OAuth2 / HMAC / webhook signature verification",
+			"Retry queues, dead-letter recovery & rate-limit smoothing",
+			"Integration telemetry, structured logs & error alerting",
+			"Automated integration test suite & API documentation",
+		],
+		hostingIncludes: [
+			"Managed API service & background sync workers",
+			"Secret rotation readiness & TLS encryption",
+			"Latency & webhook delivery monitoring",
+		],
+	},
+	dedicated_development: {
+		label: "Dedicated Engineering Engagement",
+		subtitle: "Dedicated Engineering Pod Proposal",
+		letterFocus: "provision, sprint governance, engineering delivery, and ongoing quality assurance under a dedicated engineering engagement",
+		defaultDeliverables: "Bi-weekly production sprints, code reviews, automated QA & architectural ownership",
+		defaultTimeline: "Ongoing sprint cadence",
+		overviewIncludes: [
+			"Dedicated full-stack/AI engineering capacity aligned to roadmap",
+			"Bi-weekly sprint planning, demos & velocity reporting",
+			"PR code reviews, automated test coverage & CI/CD gates",
+			"Architecture documentation, runbooks & full IP handover",
+			"Direct Slack/Teams collaboration & SLA response coverage",
+		],
+		hostingIncludes: [
+			"Staging & CI/CD preview environments",
+			"Observability dashboards & security dependency scanning",
+			"Production release support & rollback procedures",
+		],
+	},
+};
+
+function getProjectProfile(projectType) {
+	const key = String(projectType || "webapp").toLowerCase().trim();
+	if (PROJECT_TYPE_PROFILES[key]) return PROJECT_TYPE_PROFILES[key];
+	if (key === "redesign") return { ...PROJECT_TYPE_PROFILES.website, label: "Website Redesign & Modernization" };
+	if (key === "maintenance" || key === "consulting") {
+		return {
+			...PROJECT_TYPE_PROFILES.webapp,
+			label: key === "consulting" ? "Technical Architecture & Consulting" : "Managed Maintenance & Support",
+			defaultDeliverables: "Technical audits, SLA support, optimization & ongoing enhancements",
+			defaultTimeline: "Ongoing / Retainer",
+		};
+	}
+	return PROJECT_TYPE_PROFILES.webapp;
+}
+
 const DEFAULT_DEV_ITEMS = [
-	{ component: "UI/UX Design", description: "Layout design & structure planning", amount: 10000 },
-	{ component: "Frontend Development", description: "3–5 responsive pages", amount: 18000 },
-	{ component: "Contact Form Integration", description: "Email integration & validation", amount: 5000 },
-	{ component: "Basic SEO Setup", description: "Meta tags, sitemap, indexing", amount: 4000 },
-	{ component: "Testing & Optimization", description: "Cross-device testing & performance", amount: 4000 },
-	{ component: "Secure Deployment", description: "Hosting configuration & SSL setup", amount: 4000 },
+	{ component: "UI/UX & Architecture Design", description: "System flows, wireframes & component specs", amount: 15000 },
+	{ component: "Core Application Development", description: "Frontend & backend modules per agreed scope", amount: 45000 },
+	{ component: "Integrations & Notifications", description: "API, email & data workflows", amount: 15000 },
+	{ component: "Testing, Security & QA", description: "Automated tests, cross-browser & security checks", amount: 15000 },
+	{ component: "Deployment & Handover", description: "Production setup, SSL & documentation", amount: 10000 },
 ];
 const DEFAULT_LAUNCH_ITEMS = [
-	{ item: "Domain Registration (1 Year)", amount: 1200 },
-	{ item: "Hosting Activation & Initial Setup", amount: 3800 },
-	{ item: "SSL Configuration", amount: "Included" },
-];
-const DEFAULT_OVERVIEW_INCLUDES = [
-	"Responsive UI/UX design", "Static frontend development", "Contact form with email integration",
-	"Basic SEO setup", "Secure HTTPS deployment", "Managed hosting", "Ongoing maintenance support",
-];
-const DEFAULT_HOSTING_INCLUDES = [
-	"Secure hosting environment", "SSL monitoring", "Domain configuration", "Uptime monitoring", "Email routing for contact form",
+	{ item: "Domain, SSL & Environment Provisioning", amount: 2500 },
+	{ item: "Initial Cloud Activation & DNS Cutover", amount: 2500 },
 ];
 const DEFAULT_MAINTENANCE_INCLUDES = [
-	"Minor content updates (text or image replacements within existing page structure)",
-	"Bug fixes related to implemented features", "Security updates and routine system checks",
-	"Technical support during standard business hours", "Performance monitoring and optimization",
-	"Changes limited strictly to the existing approved design structure",
-	"Any additional features, new pages, or structural modifications will be quoted separately",
+	"Minor content & UI configuration updates within existing architecture",
+	"Bug fixes & regression patches for delivered features",
+	"Security updates, dependency patches & routine system health checks",
+	"Technical support during standard business hours with SLA tracking",
+	"Performance monitoring & database backup verification",
+	"Out-of-scope new modules or structural changes quoted via formal change order",
 ];
 
-// ─── Numeric / date helpers ───────────────────────────────────────────────────
+// ─── Numeric, Currency, Date & Word Helpers ───────────────────────────────────
 function num(v, fallback = 0) {
 	const n = Number(v);
 	return Number.isFinite(n) ? n : fallback;
@@ -91,23 +272,80 @@ function formatDate(iso) {
 	if (!iso) return "—";
 	const d = new Date(iso);
 	if (Number.isNaN(d.getTime())) return String(iso);
-	return d.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
+	return d.toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" });
+}
+function formatNumberForCurrency(n, currency) {
+	const locale = currency === "INR" ? "en-IN" : "en-US";
+	return n.toLocaleString(locale, { maximumFractionDigits: 2 });
+}
+
+const ONES = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+	"Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+const TENS = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+function integerToWords(n) {
+	const val = Math.floor(Math.abs(n));
+	if (val === 0) return "Zero";
+	const chunk = (c) => {
+		if (c === 0) return "";
+		if (c < 20) return ONES[c];
+		if (c < 100) return `${TENS[Math.floor(c / 10)]}${c % 10 ? " " + ONES[c % 10] : ""}`;
+		return `${ONES[Math.floor(c / 100)]} Hundred${c % 100 ? " " + chunk(c % 100) : ""}`;
+	};
+	const parts = [];
+	const billions = Math.floor(val / 1e9);
+	const millions = Math.floor((val % 1e9) / 1e6);
+	const thousands = Math.floor((val % 1e6) / 1e3);
+	const rem = val % 1e3;
+	if (billions) parts.push(`${chunk(billions)} Billion`);
+	if (millions) parts.push(`${chunk(millions)} Million`);
+	if (thousands) parts.push(`${chunk(thousands)} Thousand`);
+	if (rem) parts.push(chunk(rem));
+	return parts.join(" ");
+}
+function integerToIndianWords(n) {
+	const val = Math.floor(Math.abs(n));
+	if (val === 0) return "Zero";
+	const twoDigit = (c) => {
+		if (c === 0) return "";
+		if (c < 20) return ONES[c];
+		return `${TENS[Math.floor(c / 10)]}${c % 10 ? " " + ONES[c % 10] : ""}`;
+	};
+	const parts = [];
+	const crores = Math.floor(val / 10000000);
+	const lakhs = Math.floor((val % 10000000) / 100000);
+	const thousands = Math.floor((val % 100000) / 1000);
+	const hundreds = Math.floor((val % 1000) / 100);
+	const rest = val % 100;
+	if (crores) parts.push(`${integerToWords(crores)} Crore`);
+	if (lakhs) parts.push(`${twoDigit(lakhs)} Lakh`);
+	if (thousands) parts.push(`${twoDigit(thousands)} Thousand`);
+	if (hundreds) parts.push(`${ONES[hundreds]} Hundred`);
+	if (rest) parts.push(twoDigit(rest));
+	return parts.join(" ");
+}
+function amountInWords(amount, currency = "INR") {
+	const rounded = Math.round(num(amount, 0));
+	const cur = String(currency || "INR").toUpperCase();
+	const unit = cur === "INR" ? "Rupees" : cur === "USD" ? "US Dollars" : cur === "EUR" ? "Euros" : cur === "GBP" ? "Pounds" : cur;
+	const words = cur === "INR" ? integerToIndianWords(rounded) : integerToWords(rounded);
+	return `${cur} — ${words} ${unit} Only`;
 }
 
 /**
- * Build the complete data model (superset for all document types).
+ * Build the complete normalized data model across all four document types.
  */
 function normalizeProposalData(raw = {}) {
 	const documentType = DOC_TYPES.has(raw.documentType) ? raw.documentType : "proposal";
-	const currency = raw.currency || "INR";
+	const currency = String(raw.currency || "INR").toUpperCase();
 	const P = currencyPrefix(currency);
 	const m = (amount) => {
-		if (typeof amount === "string") return amount; // e.g. "Included"
+		if (typeof amount === "string") return amount;
 		const n = Number(amount);
 		if (!Number.isFinite(n)) return "—";
-		return `${P}${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+		return `${P}${formatNumberForCurrency(n, currency)}`;
 	};
 
+	const profile = getProjectProfile(raw.projectType);
 	const agency = { ...DEFAULT_AGENCY, ...(raw.agency || {}) };
 	const client = raw.client || {};
 	const clientName =
@@ -149,7 +387,9 @@ function normalizeProposalData(raw = {}) {
 	if (Array.isArray(raw.launch?.items) && raw.launch.items.length) {
 		launchItems = raw.launch.items.map((i) => ({ ...i }));
 	} else if (raw.launch?.total != null && num(raw.launch.total) > 0) {
-		launchItems = [{ item: "Launch & Setup (domain, hosting, SSL)", amount: num(raw.launch.total) }];
+		launchItems = [{ item: "Launch, Provisioning & SSL Cutover", amount: num(raw.launch.total) }];
+	} else if (raw.launch?.total === 0) {
+		launchItems = [];
 	} else {
 		launchItems = DEFAULT_LAUNCH_ITEMS.map((i) => ({ ...i }));
 	}
@@ -158,7 +398,7 @@ function normalizeProposalData(raw = {}) {
 			? num(raw.launch.total)
 			: launchItems.reduce((s, i) => s + (typeof i.amount === "number" ? i.amount : 0), 0);
 
-	// ── Hosting & maintenance (proposal) ──────────────────────────────────────
+	// ── Hosting & maintenance ─────────────────────────────────────────────────
 	const hostingMonthly = num(raw.hosting?.monthly, 1000);
 	const hostingYearly = num(raw.hosting?.yearly, hostingMonthly * 12);
 	const maintenanceRatePct = num(raw.maintenance?.ratePct, 10);
@@ -173,36 +413,61 @@ function normalizeProposalData(raw = {}) {
 
 	// ── Commercial line items + tax (quotation / invoice) ─────────────────────
 	const lineItems = [
-		...devItems.map((i) => ({ item: i.component, description: i.description, qty: i.qty, unitPrice: i.amount, total: num(i.qty, 1) * num(i.amount) })),
+		...devItems.map((i) => ({
+			item: i.component,
+			description: i.description,
+			qty: i.qty,
+			unitPrice: i.amount,
+			total: num(i.qty, 1) * num(i.amount),
+		})),
 	];
 	if (launchTotal > 0) {
-		lineItems.push({ item: "Launch & Setup", description: "Domain, hosting activation, SSL", qty: 1, unitPrice: launchTotal, total: launchTotal });
+		lineItems.push({
+			item: "Launch & Infrastructure Setup",
+			description: "Environment provisioning, SSL & deployment",
+			qty: 1,
+			unitPrice: launchTotal,
+			total: launchTotal,
+		});
 	}
 	const oneTimeSubtotal = lineItems.reduce((s, i) => s + i.total, 0);
 	const discount = num(raw.discount, 0);
 	const taxable = Math.max(0, oneTimeSubtotal - discount);
-	const gstRate = num(raw.gstRate, 18);
+	const gstRate = raw.gstRate != null ? Math.max(0, num(raw.gstRate, 0)) : 0;
 	const gstAmount = Math.round((taxable * gstRate) / 100);
 	const grandTotal = taxable + gstAmount;
 
 	// ── Dates / numbers ───────────────────────────────────────────────────────
 	const issueDate = raw.date || raw.issueDate || new Date().toISOString();
-	let validityDays = raw.validityDays != null ? num(raw.validityDays, 15) : 15;
+	let validityDays = raw.validityDays != null ? num(raw.validityDays, 14) : 14;
 	if (raw.validUntil && raw.validityDays == null) {
 		const until = new Date(raw.validUntil).getTime();
 		const from = new Date(issueDate).getTime();
-		if (Number.isFinite(until) && Number.isFinite(from) && until > from) validityDays = Math.ceil((until - from) / 86400000);
+		if (Number.isFinite(until) && Number.isFinite(from) && until > from) {
+			validityDays = Math.max(1, Math.ceil((until - from) / 86400000));
+		}
 	}
 	const dueDate = raw.dueDate || new Date(new Date(issueDate).getTime() + num(raw.dueDays, validityDays) * 86400000).toISOString();
 	const documentNumber =
-		raw.documentNumber || raw.proposalNumber || raw.number || raw.proposalId ||
-		`${DOC_PREFIX[documentType]}-${Date.now().toString().slice(-8)}`;
+		raw.documentNumber ||
+		raw.proposalNumber ||
+		raw.number ||
+		raw.proposalId ||
+		`${DOC_PREFIX[documentType]}-${Date.now().toString().slice(-6)}`;
 
+	// Payment milestone split normalized cleanly
 	const payment = {
 		advancePct: num(raw.payment?.advancePct, 30),
-		designPct: num(raw.payment?.designPct, 50),
-		launchPct: num(raw.payment?.launchPct, 20),
+		designPct: num(raw.payment?.designPct, 40),
+		launchPct: num(raw.payment?.launchPct, 30),
 	};
+
+	// Estimate timeline fallback if staff didn't specify a custom timeline string
+	const estTimeline = raw.estimate?.summary?.estimatedTimeline;
+	const derivedTimeline =
+		estTimeline?.min != null && estTimeline?.max != null
+			? `${estTimeline.min}–${estTimeline.max} ${estTimeline.unit || "months"}`
+			: profile.defaultTimeline;
 
 	return {
 		documentType,
@@ -210,34 +475,46 @@ function normalizeProposalData(raw = {}) {
 		currency,
 		money: m,
 		agency,
+		profile,
 		clientName,
 		company,
 		clientEmail: client.email || raw.clientEmail || "",
 		clientPhone: client.phone || raw.clientPhone || "",
 		clientAddress: raw.clientAddress || client.address || "",
+		clientGstin: raw.clientGstin || client.gstin || "",
 		documentNumber,
 		issueDate,
 		validityDays,
 		dueDate,
-		status: raw.status || "Unpaid",
+		invoiceStatus: raw.invoiceStatus || raw.status || "Unpaid",
 		notes: raw.notes || "",
-		projectTitle: raw.projectTitle || raw.projectName || "Static Website Development & Managed Hosting Services",
-		projectType: raw.projectType || "Static Business Website",
-		timeline: raw.timeline || "1–2 Weeks",
-		pages: raw.pages || "Up to 3–5 pages within agreed structure",
-		overviewIncludes: raw.overviewIncludes || DEFAULT_OVERVIEW_INCLUDES,
+		projectTitle: raw.projectTitle || raw.projectName || `${profile.label} Engagement`,
+		projectSummary: raw.projectSummary ? String(raw.projectSummary).trim() : "",
+		projectTypeLabel: profile.label,
+		timeline: raw.timeline || derivedTimeline,
+		pages: raw.pages || profile.defaultDeliverables,
+		overviewIncludes:
+			Array.isArray(raw.overviewIncludes) && raw.overviewIncludes.length > 0
+				? raw.overviewIncludes
+				: profile.overviewIncludes,
 		devItems,
 		developmentTotal,
 		launchItems,
 		launchTotal,
 		hostingMonthly,
 		hostingYearly,
-		hostingIncludes: raw.hosting?.includes || DEFAULT_HOSTING_INCLUDES,
+		hostingIncludes:
+			Array.isArray(raw.hosting?.includes) && raw.hosting.includes.length > 0
+				? raw.hosting.includes
+				: profile.hostingIncludes,
 		maintenanceRatePct,
 		maintenanceAnnual,
 		maintenanceMonthlyEq,
 		maintenanceRoundedMonthly,
-		maintenanceIncludes: raw.maintenance?.includes || DEFAULT_MAINTENANCE_INCLUDES,
+		maintenanceIncludes:
+			Array.isArray(raw.maintenance?.includes) && raw.maintenance.includes.length > 0
+				? raw.maintenance.includes
+				: DEFAULT_MAINTENANCE_INCLUDES,
 		monthlyTotal,
 		termYears,
 		termMonths,
@@ -251,6 +528,7 @@ function normalizeProposalData(raw = {}) {
 		gstAmount,
 		grandTotal,
 		payment,
+		signatureCertificate: raw.signatureCertificate || null,
 	};
 }
 
@@ -262,35 +540,39 @@ function createRenderer(doc, ctx) {
 		if (doc.y + needed > bottom) doc.addPage();
 	};
 	const sectionTitle = (n, title) => {
-		doc.moveDown(1.0);
-		ensure(72);
+		doc.moveDown(0.9);
+		ensure(68);
 		const y = doc.y;
 		if (n != null) {
-			doc.roundedRect(left, y, 28, 28, 7).fill(ACCENT);
-			doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(String(n), left, y + 7, { width: 28, align: "center" });
-			doc.fillColor(INK).font(FONT_BOLD).fontSize(15).text(title, left + 40, y + 5, { width: cw - 40 });
+			doc.roundedRect(left, y, 26, 26, 6).fill(ACCENT);
+			doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(12).text(String(n), left, y + 6, { width: 26, align: "center" });
+			doc.fillColor(INK).font(FONT_BOLD).fontSize(14).text(title, left + 36, y + 5, { width: cw - 36 });
 		} else {
-			doc.fillColor(INK).font(FONT_BOLD).fontSize(15).text(title, left, y + 5, { width: cw });
+			doc.fillColor(INK).font(FONT_BOLD).fontSize(14).text(title, left, y + 4, { width: cw });
 		}
-		doc.y = Math.max(doc.y, y + 30);
-		doc.moveTo(left, doc.y).lineTo(right, doc.y).strokeColor(ACCENT).lineWidth(1.4).stroke();
-		doc.y += 12;
+		doc.y = Math.max(doc.y, y + 28);
+		doc.moveTo(left, doc.y).lineTo(right, doc.y).strokeColor(ACCENT).lineWidth(1.2).stroke();
+		doc.y += 10;
 		doc.fillColor(INK);
 	};
 	const subhead = (text) => {
-		ensure(30);
-		doc.moveDown(0.4);
-		doc.font(FONT_BOLD).fontSize(11).fillColor(ACCENT).text(text, left, doc.y);
+		ensure(28);
+		doc.moveDown(0.35);
+		doc.font(FONT_BOLD).fontSize(10.5).fillColor(ACCENT).text(text, left, doc.y);
 		doc.y += 4;
 		doc.fillColor(INK);
 	};
 	const para = (text, opts = {}) => {
-		ensure(34);
-		doc.font(FONT).fontSize(10.5).fillColor("#374151").text(text, left, doc.y, { width: cw, lineGap: 3, ...opts });
+		ensure(28);
+		doc.font(opts.bold ? FONT_BOLD : FONT).fontSize(10).fillColor(opts.color || "#374151").text(text, left, doc.y, {
+			width: cw,
+			lineGap: 2.5,
+			...opts,
+		});
 		doc.moveDown(0.35);
 	};
 	const bullets = (items) => {
-		doc.font(FONT).fontSize(10).fillColor("#374151");
+		doc.font(FONT).fontSize(9.5).fillColor("#374151");
 		items.forEach((it) => {
 			const w = cw - 14;
 			const h = doc.heightOfString(it, { width: w });
@@ -304,15 +586,17 @@ function createRenderer(doc, ctx) {
 	};
 	const kv = (label, value, opts = {}) => {
 		ensure(18);
-		const lw = opts.labelWidth ?? cw * 0.34;
+		const lw = opts.labelWidth ?? cw * 0.32;
 		const y = doc.y;
-		doc.font(FONT_BOLD).fontSize(10).fillColor(INK).text(label, left, y, { width: lw });
-		doc.font(FONT).fontSize(10).fillColor("#374151").text(String(value), left + lw, y, { width: cw - lw });
-		doc.y = Math.max(doc.y, y + 14);
+		doc.font(FONT_BOLD).fontSize(9.5).fillColor(INK).text(label, left, y, { width: lw });
+		const valText = String(value || "—");
+		const vh = doc.font(FONT).fontSize(9.5).heightOfString(valText, { width: cw - lw });
+		doc.fillColor("#374151").text(valText, left + lw, y, { width: cw - lw });
+		doc.y = Math.max(doc.y, y + Math.max(14, vh + 2));
 	};
 	const table = (cols, rows, { totalRow } = {}) => {
 		const totalW = cols.reduce((s, c) => s + c.w, 0);
-		ensure(52);
+		ensure(48);
 		const hy = doc.y;
 		doc.rect(left, hy, totalW, 20).fill("#eef0f4");
 		let x = left;
@@ -341,28 +625,31 @@ function createRenderer(doc, ctx) {
 		};
 		rows.forEach((r, i) => renderRow(r, { zebra: i % 2 === 1 }));
 		if (totalRow) renderRow(totalRow, { bold: true });
-		doc.moveDown(0.6);
+		doc.moveDown(0.5);
 	};
-	const totalBox = (label, value, color = ACCENT) => {
-		ensure(56);
+	const totalBox = (label, value, color = ACCENT, subText = "") => {
+		ensure(subText ? 66 : 54);
 		const y = doc.y + 2;
-		doc.roundedRect(left, y, cw, 46, 8).fill(color);
-		doc.fillColor("#dbeafe").font(FONT).fontSize(10).text(label.toUpperCase(), left + 18, y + 12);
-		doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(20).text(m(value), left, y + 14, { width: cw - 18, align: "right" });
-		doc.y = y + 46 + 14;
+		const boxH = subText ? 56 : 44;
+		doc.roundedRect(left, y, cw, boxH, 8).fill(color);
+		doc.fillColor("#dbeafe").font(FONT).fontSize(9.5).text(label.toUpperCase(), left + 16, y + 12);
+		doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(18).text(m(value), left, y + 11, { width: cw - 16, align: "right" });
+		if (subText) {
+			doc.fillColor("#e0e7ff").font(FONT).fontSize(8.5).text(subText, left + 16, y + 36, { width: cw - 32 });
+		}
+		doc.y = y + boxH + 12;
 	};
-	// Two-column From / To party block.
 	const parties = (fromTitle, fromLines, toTitle, toLines) => {
-		ensure(90);
+		ensure(86);
 		const colGap = 24;
 		const colW = (cw - colGap) / 2;
 		const top = doc.y;
 		const col = (x, title, lines) => {
-			doc.font(FONT).fontSize(9).fillColor(FAINT).text(title.toUpperCase(), x, top);
-			doc.font(FONT_BOLD).fontSize(12).fillColor(INK).text(lines[0] || "", x, top + 13, { width: colW });
-			doc.font(FONT).fontSize(9.5).fillColor(MUTED);
+			doc.font(FONT).fontSize(8.5).fillColor(FAINT).text(title.toUpperCase(), x, top);
+			doc.font(FONT_BOLD).fontSize(11.5).fillColor(INK).text(lines[0] || "", x, top + 12, { width: colW });
+			doc.font(FONT).fontSize(9).fillColor(MUTED);
 			const rest = lines.slice(1).filter(Boolean).join("\n");
-			if (rest) doc.text(rest, x, doc.y + 1, { width: colW });
+			if (rest) doc.text(rest, x, doc.y + 2, { width: colW });
 		};
 		col(left, fromTitle, fromLines);
 		const leftEnd = doc.y;
@@ -373,45 +660,124 @@ function createRenderer(doc, ctx) {
 	return { ensure, sectionTitle, subhead, para, bullets, kv, table, totalBox, parties };
 }
 
-// ─── Document header band (quotation / invoice / contract) ────────────────────
 function headerBand(doc, ctx, d, title, metaPairs) {
-	const { left, right, cw, FONT, FONT_BOLD } = ctx;
-	doc.rect(0, 0, doc.page.width, 110).fill(ACCENT);
-	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(d.agency.name, left, 34);
-	doc.fillColor("#c7d2fe").font(FONT).fontSize(9).text(d.agency.email + (d.agency.phone ? `  ·  ${d.agency.phone}` : ""), left, 52);
-	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(26).text(title, left, 30, { width: cw, align: "right" });
-	doc.fillColor("#c7d2fe").font(FONT).fontSize(9).text(metaPairs, left, 64, { width: cw, align: "right" });
-	doc.y = 130;
+	const { left, cw, FONT, FONT_BOLD } = ctx;
+	doc.rect(0, 0, doc.page.width, 108).fill(ACCENT);
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(d.agency.name, left, 32);
+	doc.fillColor("#c7d2fe").font(FONT).fontSize(9).text(d.agency.email + (d.agency.phone ? `  ·  ${d.agency.phone}` : ""), left, 50);
+	if (d.agency.website) {
+		doc.fillColor("#c7d2fe").font(FONT).fontSize(8.5).text(d.agency.website, left, 64);
+	}
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(22).text(title, left, 28, { width: cw, align: "right" });
+	doc.fillColor("#c7d2fe").font(FONT).fontSize(9).text(metaPairs, left, 60, { width: cw, align: "right" });
+	doc.y = 128;
 	doc.fillColor(INK);
+}
+
+function renderSignatureCertificate(doc, r, d, ctx) {
+	const cert = d.signatureCertificate;
+	if (!cert) return;
+	const { left, cw, FONT, FONT_BOLD } = ctx;
+	r.ensure(110);
+	const y = doc.y + 8;
+	doc.roundedRect(left, y, cw, 92, 8).fillAndStroke(GREEN_SOFT, "#a7f3d0");
+	doc.fillColor(GREEN).font(FONT_BOLD).fontSize(10.5).text("ELECTRONIC SIGNATURE AUDIT CERTIFICATE (ESIGN / UETA)", left + 14, y + 12);
+	doc.fillColor(INK).font(FONT).fontSize(9);
+	doc.text(`Signed By: ${cert.signerName || d.clientName}`, left + 14, y + 32, { width: cw - 28 });
+	doc.text(`Executed At (UTC): ${cert.signedAt ? new Date(cert.signedAt).toISOString() : "—"}   ·   IP Address: ${cert.signerIp || "—"}`, left + 14, y + 46, { width: cw - 28 });
+	doc.text(`Electronic Consent Recorded: Yes ("I accept the terms and conditions electronically")`, left + 14, y + 60, { width: cw - 28 });
+	if (cert.documentSha256) {
+		doc.font(FONT).fontSize(8).fillColor(MUTED).text(`Document SHA-256: ${cert.documentSha256}`, left + 14, y + 74, { width: cw - 28 });
+	}
+	doc.y = y + 104;
+}
+
+// Shared contract-terms section
+function renderContractTerms(doc, r, d, ctx, sectionNo) {
+	r.sectionTitle(sectionNo, "Commercial & Legal Terms");
+	r.subhead("Payment Schedule");
+	r.bullets([
+		`${d.payment.advancePct}% advance upon execution to initiate engagement`,
+		`${d.payment.designPct}% upon architecture / design milestone approval`,
+		`${d.payment.launchPct}% prior to production release & handover`,
+		...(d.launchTotal > 0 ? ["One-time setup / launch fees payable before production deployment"] : []),
+		...(d.monthlyTotal > 0 ? [`Monthly hosting & maintenance (${d.money(d.monthlyTotal)}/mo) billed monthly in advance`] : []),
+	]);
+	r.subhead("Taxation");
+	r.bullets([
+		d.gstRate > 0
+			? `Commercial figures above exclude GST unless explicitly itemized; GST @ ${d.gstRate}% applies on tax invoices.`
+			: "No GST is charged on this document where supplier is exempt or transaction is zero-rated; applicable statutory taxes will be itemized if due.",
+	]);
+	r.subhead("Intellectual Property & Ownership");
+	r.bullets([
+		"Upon receipt of full development payment, ownership of custom code, configurations, and deliverables transfers to the Client.",
+		"Pre-existing libraries, open-source packages, and third-party SaaS/LLM APIs remain subject to their respective licenses.",
+		"The Service Provider may reference the engagement in its portfolio unless restricted by written NDA.",
+	]);
+	r.subhead("Cancellation & Change Control");
+	r.bullets([
+		"Cancellations prior to kickoff incur a 15% administrative and discovery allocation fee against any advance.",
+		"Once sprint work has commenced, completed milestones and third-party infrastructure fees remain payable and non-refundable.",
+		"Additions outside the agreed scope will be estimated and approved via written revision or change request.",
+	]);
+	r.subhead("Confidentiality, Liability & Governing Law");
+	r.bullets([
+		"Both parties agree to keep non-public technical architecture, credentials, and commercial pricing confidential.",
+		"Total aggregate liability of the Service Provider shall not exceed total development fees paid under this engagement.",
+		`Governed by the laws of ${d.agency.country}; disputes subject to competent courts in ${d.agency.city}.`,
+	]);
+}
+
+function signatureLines(doc, r, d, ctx) {
+	const { left, right, FONT, FONT_BOLD } = ctx;
+	doc.moveDown(0.4);
+	r.kv("Client Name:", d.clientName);
+	r.kv("Organization:", d.company);
+	if (d.clientEmail) r.kv("Email:", d.clientEmail);
+	doc.moveDown(0.3);
+	["Authorized Signatory Name:", "Designation:", "Authorized Signature:", "Date:"].forEach((label) => {
+		r.ensure(24);
+		const y = doc.y;
+		doc.font(FONT).fontSize(9.5).fillColor(INK).text(label, left, y, { width: 185 });
+		doc.moveTo(left + 195, y + 10).lineTo(right, y + 10).strokeColor(LINE).lineWidth(1).stroke();
+		doc.y = y + 22;
+	});
+	doc.moveDown(0.4);
+	r.para("For and on behalf of:", { bold: true });
+	doc.font(FONT_BOLD).fontSize(10.5).fillColor(INK).text(d.agency.name, left, doc.y);
+	doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(`${d.agency.founder} · ${d.agency.title}\n${d.agency.email}`, left, doc.y + 2);
+	renderSignatureCertificate(doc, r, d, ctx);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // PROPOSAL
 // ═══════════════════════════════════════════════════════════════════════════════
 function renderProposal(doc, r, d, ctx) {
-	const { left, right, cw, FONT, FONT_BOLD } = ctx;
+	const { left, cw, FONT, FONT_BOLD } = ctx;
 	const m = d.money;
-	// Cover
+
+	// Cover Page
 	doc.rect(0, 0, doc.page.width, doc.page.height).fill("#ffffff");
-	doc.rect(0, 0, doc.page.width, 230).fill(ACCENT);
-	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(d.agency.name, left, 50);
-	doc.fillColor("#c7d2fe").font(FONT).fontSize(10).text("Digital Platform Development Proposal", left, 70);
-	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(25).text(d.projectTitle, left, 120, { width: cw });
-	doc.y = 270;
+	doc.rect(0, 0, doc.page.width, 224).fill(ACCENT);
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(d.agency.name, left, 48);
+	doc.fillColor("#c7d2fe").font(FONT).fontSize(10).text(d.profile.subtitle, left, 68);
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(23).text(d.projectTitle, left, 112, { width: cw });
+	doc.y = 260;
 	doc.fillColor(INK);
 	[
-		["Prepared For", d.company],
-		["Prepared By", `${d.agency.name} — ${d.agency.title} ${d.agency.founder} (${d.agency.email})`],
-		["Proposal Reference", d.documentNumber],
+		["Prepared For", `${d.company}${d.company !== d.clientName ? ` (Attn: ${d.clientName})` : ""}`],
+		["Prepared By", `${d.agency.name} — ${d.agency.founder}, ${d.agency.title} (${d.agency.email})`],
+		["Reference", d.documentNumber],
 		["Issue Date", formatDate(d.issueDate)],
-		["Validity", `${d.validityDays} Calendar Days from Issue Date`],
+		["Valid Until", `${formatDate(d.dueDate)} (${d.validityDays} Calendar Days)`],
 	].forEach(([k, v]) => {
 		const y = doc.y;
-		doc.font(FONT).fontSize(9).fillColor(FAINT).text(k.toUpperCase(), left, y);
-		doc.font(FONT_BOLD).fontSize(13).fillColor(INK).text(String(v), left, y + 12, { width: cw });
-		doc.moveDown(0.85);
+		doc.font(FONT).fontSize(8.5).fillColor(FAINT).text(k.toUpperCase(), left, y);
+		doc.font(FONT_BOLD).fontSize(12).fillColor(INK).text(String(v), left, y + 11, { width: cw });
+		doc.moveDown(0.75);
 	});
-	doc.fontSize(9).fillColor(FAINT).text("Confidential — For Internal Review Only", left, doc.page.height - 92);
+	doc.font(FONT).fontSize(8.5).fillColor(FAINT).text("Confidential — Prepared Exclusively for Client Review", left, doc.page.height - 92);
 	doc.text(`© ${new Date(d.issueDate).getFullYear()} ${d.agency.name}. All Rights Reserved.`, left, doc.page.height - 78);
 
 	doc.addPage();
@@ -420,193 +786,88 @@ function renderProposal(doc, r, d, ctx) {
 	r.sectionTitle(1, "Executive Cover Letter");
 	r.kv("Date:", formatDate(d.issueDate));
 	r.kv("Proposal Ref:", d.documentNumber);
-	doc.moveDown(0.5);
-	r.para("To,");
-	r.para(`The Management Team\n${d.company}`);
-	r.para(`Subject: Proposal for ${d.projectTitle}`, { font: FONT_BOLD });
+	r.kv("Solution Category:", d.projectTypeLabel);
+	doc.moveDown(0.4);
 	r.para(`Dear ${d.clientName},`);
-	r.para("We are pleased to submit this proposal for the design, development, and long-term management of your professional static business website.");
-	r.para(`This document outlines the project scope, launch costs, hosting structure, maintenance framework, and a structured ${d.termYears}-year service agreement designed to ensure operational stability, predictable investment, and continuous technical support.`);
-	r.para("Our objective is to provide a reliable, secure, and professionally managed digital presence that supports your business growth.");
-	r.para("All commercial figures mentioned in this proposal are exclusive of applicable GST and shall be invoiced in accordance with prevailing statutory regulations.");
-	r.para("We appreciate the opportunity to work with your organization and look forward to building a strong digital foundation for your business.");
-	doc.moveDown(0.5);
+	r.para(`Thank you for the opportunity to collaborate with ${d.company}. We are pleased to present this proposal for the ${d.profile.letterFocus}.`);
+	r.para(`This document defines the technical scope, deliverables, estimated delivery schedule (${d.timeline}), transparent development investment, and a ${d.termYears}-year operational support option designed for reliability and predictable total cost of ownership.`);
+	if (d.notes) r.para(d.notes);
+	doc.moveDown(0.3);
 	r.para("Sincerely,");
-	doc.font(FONT_BOLD).fontSize(11).fillColor(INK).text(d.agency.founder, left, doc.y);
-	doc.font(FONT).fontSize(10).fillColor(MUTED).text(`${d.agency.title}\n${d.agency.name}\n${d.agency.email}`, left, doc.y + 2);
+	doc.font(FONT_BOLD).fontSize(10.5).fillColor(INK).text(d.agency.founder, left, doc.y);
+	doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(`${d.agency.title}, ${d.agency.name}\n${d.agency.email}`, left, doc.y + 2);
 
-	r.sectionTitle(2, "Project Overview");
-	r.kv("Project Type:", d.projectType);
-	r.kv("Delivery Timeline:", d.timeline);
-	r.kv("Pages:", d.pages);
-	r.subhead("Includes");
+	r.sectionTitle(2, "Project Scope & Deliverables");
+	r.kv("Project Category:", d.projectTypeLabel);
+	r.kv("Estimated Timeline:", d.timeline);
+	r.kv("Deliverable Scope:", d.pages);
+	if (d.projectSummary) {
+		r.subhead("Requirements Brief");
+		r.para(d.projectSummary);
+	}
+	r.subhead("Key Included Deliverables");
 	r.bullets(d.overviewIncludes);
 
 	r.sectionTitle(3, "Development Investment");
-	r.subhead("A. One-Time Development Investment");
 	r.table(
 		[{ label: "Component", w: cw * 0.3 }, { label: "Description", w: cw * 0.45 }, { label: "Amount", w: cw * 0.25, align: "right" }],
-		d.devItems.map((i) => [i.component, i.description || "", m(i.amount)]),
+		d.devItems.map((i) => [i.component, i.description || "—", m(i.amount)]),
 		{ totalRow: ["Total Development Cost", "", m(d.developmentTotal)] },
 	);
-	r.para("(All figures exclusive of GST)", { font: "Helvetica-Oblique" });
 
-	r.sectionTitle(4, "Launch Cost (One-Time Setup)");
-	r.para("The launch cost covers domain registration and initial hosting activation required to make the website live.");
-	r.table(
-		[{ label: "Item", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
-		d.launchItems.map((i) => [i.item, m(i.amount)]),
-		{ totalRow: ["Total Launch Cost", m(d.launchTotal)] },
-	);
-	r.para("Launch cost payable before deployment.", { font: FONT_BOLD });
+	r.sectionTitle(4, "Launch & Infrastructure Setup");
+	if (d.launchItems.length > 0 || d.launchTotal > 0) {
+		r.table(
+			[{ label: "Setup Item", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
+			(d.launchItems.length ? d.launchItems : [{ item: "Provisioning & Deployment Setup", amount: d.launchTotal }]).map((i) => [i.item, m(i.amount)]),
+			{ totalRow: ["Total Setup Cost", m(d.launchTotal)] },
+		);
+	} else {
+		r.para("No separate setup charge included ($0).");
+	}
 
-	r.sectionTitle(5, "Monthly Hosting & Maintenance Plan");
-	r.subhead("A. Server Hosting");
-	r.kv("Monthly:", m(d.hostingMonthly));
-	r.kv("Yearly:", m(d.hostingYearly));
-	doc.moveDown(0.2);
+	r.sectionTitle(5, "Managed Hosting & Maintenance");
+	r.kv("Hosting Plan:", `${m(d.hostingMonthly)} / month (${m(d.hostingYearly)} / year)`);
 	r.bullets(d.hostingIncludes);
-	r.subhead(`B. Annual Maintenance (${d.maintenanceRatePct}% of Development)`);
-	r.para(`${d.maintenanceRatePct}% of ${m(d.developmentTotal)} = ${m(d.maintenanceAnnual)} per Year`);
-	r.kv("Monthly Equivalent:", m(d.maintenanceMonthlyEq));
-	r.kv("Rounded Monthly Billing:", m(d.maintenanceRoundedMonthly));
-	doc.moveDown(0.2);
+	r.kv(`Annual Maintenance (${d.maintenanceRatePct}%):`, `${m(d.maintenanceAnnual)} / year (~${m(d.maintenanceRoundedMonthly)} / month billed)`);
 	r.bullets(d.maintenanceIncludes);
-	r.subhead("C. Total Monthly Plan");
-	r.table(
-		[{ label: "Component", w: cw * 0.7 }, { label: "Monthly", w: cw * 0.3, align: "right" }],
-		[["Hosting", m(d.hostingMonthly)], ["Maintenance", m(d.maintenanceRoundedMonthly)]],
-	);
-	r.totalBox("Total Monthly Payment", d.monthlyTotal);
+	r.totalBox("Combined Monthly Hosting & Maintenance", d.monthlyTotal);
 
-	r.sectionTitle(6, `${d.termYears}-Year Service Agreement`);
-	r.para(`This proposal includes a minimum ${d.termYears}-year managed hosting and maintenance agreement.`);
-	r.subhead(`Financial Summary (${d.termYears} Years)`);
+	r.sectionTitle(6, `${d.termYears}-Year Financial Summary`);
 	r.table(
-		[{ label: "Item", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
-		[["Development", m(d.developmentTotal)], ["Launch Cost", m(d.launchTotal)], [`Monthly Plan (${m(d.monthlyTotal)} × ${d.termMonths})`, m(d.monthlyPlanTotal)]],
-		{ totalRow: ["Subtotal (Before GST)", m(d.proposalSubtotal)] },
+		[{ label: "Investment Item", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
+		[
+			["One-Time Development", m(d.developmentTotal)],
+			["Launch & Setup", m(d.launchTotal)],
+			[`Managed Support (${d.termMonths} months × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)],
+		],
+		{ totalRow: [`${d.termYears}-Year Total (Before GST)`, m(d.proposalSubtotal)] },
 	);
-	r.para("GST will be applied at prevailing statutory rates and reflected in tax invoices.");
 
-	r.sectionTitle(7, "Service Level Commitment");
+	r.sectionTitle(7, "Service Level Agreement (SLA)");
 	r.bullets([
-		"Target uptime of 99% annually, excluding scheduled maintenance, third-party service outages, domain registrar issues, or force majeure events.",
-		"Standard support response time: 24–48 business hours from receipt of request.",
-		"Critical service issues (website downtime) will be prioritized and addressed within 24 business hours.",
-		"Hosting environment monitoring and basic security supervision included during the active service agreement period.",
-		"Annual domain and SSL renewal coordination included (registration fees charged separately as applicable).",
+		"99.5% target application uptime, excluding scheduled maintenance windows and upstream cloud/API outages.",
+		"Standard support requests acknowledged within 24 business hours.",
+		"Production outages / P1 defects prioritized within 4–12 business hours.",
 	]);
 
-	r.sectionTitle(8, "Agreement Extension & Renewal");
-	r.para(`Upon completion of the initial ${d.termYears}-year term:`);
-	r.bullets([
-		"The service agreement may be extended on mutually agreed terms.",
-		"Hosting and maintenance fees may be revised based on prevailing market and infrastructure costs.",
-		"Renewal will be confirmed in writing prior to agreement expiry.",
-		"Domain renewal will continue annually as per applicable registrar charges.",
-	]);
-	r.para("Unless otherwise notified in writing 30 days prior to expiry, services may continue under renewed terms.");
+	renderContractTerms(doc, r, d, ctx, 8);
 
-	renderContractTerms(doc, r, d, ctx, 9);
-
-	r.sectionTitle(10, "Client Authorization");
-	r.para("By signing below, the Client acknowledges that they have reviewed, understood, and agreed to the scope of work, pricing structure, service agreement terms, and conditions outlined in this proposal.");
-	r.para("This signed document shall constitute formal approval to initiate the project under the agreed commercial and contractual terms.");
+	r.sectionTitle(9, "Client Authorization & Sign-Off");
+	r.para("By signing below (physically or electronically via EasyDev's secure proposal portal), the Client confirms acceptance of the scope, pricing, and commercial terms outlined above.");
 	signatureLines(doc, r, d, ctx);
 }
 
-// Shared contract-terms section (used by proposal §9 and the contract document).
-function renderContractTerms(doc, r, d, ctx, sectionNo) {
-	r.sectionTitle(sectionNo, "Contract Terms");
-	r.subhead("Payment Structure");
-	r.bullets([
-		`${d.payment.advancePct}% advance to initiate development`,
-		`${d.payment.designPct}% upon design & layout approval`,
-		`${d.payment.launchPct}% prior to website launch`,
-		"Launch cost payable before go-live",
-		"Monthly hosting & maintenance billed in advance",
-		`Minimum ${d.termYears}-year service agreement`,
-	]);
-	r.subhead("Early Termination");
-	r.bullets([`In case of early termination during the ${d.termYears}-year agreement period, the client shall settle the remaining hosting commitment applicable to the active contract term.`]);
-	r.subhead("Payment Default");
-	r.bullets([
-		"Payments delayed beyond 7 days from the due date may result in temporary suspension of hosting services until outstanding dues are cleared.",
-		"Continued non-payment beyond 30 days may result in permanent service suspension without liability to the service provider.",
-	]);
-	r.subhead("Taxation");
-	r.bullets(["All commercial figures are exclusive of applicable GST.", "GST shall be charged at prevailing statutory rates and reflected in tax invoices."]);
-	r.subhead("Domain & Hosting Governance");
-	r.bullets([
-		"The domain shall be registered in the client's name unless otherwise agreed in writing.",
-		"Hosting infrastructure and server management remain under the scope of the active service agreement.",
-		"Hosting access credentials may be restricted during the contract term to ensure service integrity.",
-	]);
-	r.subhead("Intellectual Property & Ownership");
-	r.bullets([
-		"Ownership of the website source code and design assets shall transfer to the Client only upon full payment of all development dues under this agreement.",
-		"Third-party tools, plugins, hosting services, or licensed components shall remain subject to their respective licensing terms and conditions.",
-		"The Service Provider reserves the right to display the completed project in its portfolio and marketing materials unless otherwise agreed in writing by the Client.",
-	]);
-	r.subhead("Cancellation & Refund Policy");
-	r.bullets([
-		"If the Client cancels the project before development work has commenced, the advance amount shall be refundable after deducting 15% of the total development value towards administrative and consultation charges.",
-		"Once design approval has been provided or development work has commenced, payments made shall be non-refundable.",
-		"Payments made towards hosting, domain registration, third-party services, or government fees are strictly non-refundable.",
-	]);
-	r.subhead("Limitation of Liability");
-	r.bullets([
-		"The Service Provider shall not be liable for any indirect, incidental, special, or consequential damages arising from website usage, hosting interruptions, third-party service failures, domain registrar issues, cyber incidents, or circumstances beyond reasonable control.",
-		"In no event shall the total liability of the Service Provider exceed the total development fees paid by the Client for services directly performed under this agreement.",
-	]);
-	r.subhead("Data & Security Disclaimer");
-	r.bullets([
-		"While reasonable security measures will be implemented, absolute protection against cyber threats, unauthorized access, or data breaches cannot be guaranteed.",
-		"The Client is responsible for maintaining secure passwords, safeguarding administrative credentials, and controlling authorized access.",
-	]);
-	r.subhead("Force Majeure");
-	r.bullets(["The Service Provider shall not be held liable for delays or failure in performance resulting from events beyond reasonable control, including but not limited to natural disasters, government actions, internet outages, cyber-attacks, infrastructure failures, or acts of third-party service providers."]);
-	r.subhead("Governing Law");
-	r.bullets([
-		`This agreement shall be governed and construed in accordance with the laws of ${d.agency.country}.`,
-		`Any disputes arising shall be subject to the jurisdiction of the competent courts in ${d.agency.city}.`,
-	]);
-}
-
-function signatureLines(doc, r, d, ctx) {
-	const { left, right, cw, FONT, FONT_BOLD } = ctx;
-	doc.moveDown(0.4);
-	r.kv("Client Name:", d.clientName);
-	r.kv("Company Name:", d.company);
-	doc.moveDown(0.3);
-	["Authorized Signatory Name:", "Designation:", "Authorized Signature:", "Company Seal (if applicable):", "Date:"].forEach((label) => {
-		r.ensure(26);
-		const y = doc.y;
-		doc.font(FONT).fontSize(10).fillColor(INK).text(label, left, y, { width: 190 });
-		doc.moveTo(left + 200, y + 10).lineTo(right, y + 10).strokeColor(LINE).lineWidth(1).stroke();
-		doc.y = y + 24;
-	});
-	doc.moveDown(0.5);
-	r.para("For and on behalf of:");
-	doc.font(FONT_BOLD).fontSize(11).fillColor(INK).text(d.agency.name, left, doc.y);
-	doc.font(FONT).fontSize(10).fillColor(MUTED).text(`${d.agency.founder}\n${d.agency.title}\n${d.agency.email}`, left, doc.y + 2);
-}
-
-// Subtotal / discount / GST / total summary table (quotation + invoice).
+// ─── Subtotal / Discount / GST / Grand Total summary ──────────────────────────
 function billingSummary(doc, r, d, ctx, { totalLabel = "Grand Total", color = ACCENT } = {}) {
 	const { cw } = ctx;
 	const m = d.money;
-	r.table(
-		[{ label: "Description", w: cw * 0.62 }, { label: "Amount", w: cw * 0.38, align: "right" }],
-		[
-			["Subtotal", m(d.oneTimeSubtotal)],
-			["Discount", d.discount ? `- ${m(d.discount)}` : m(0)],
-			["Taxable Amount", m(d.taxable)],
-			[`GST (${d.gstRate}%)`, m(d.gstAmount)],
-		],
-	);
-	r.totalBox(totalLabel, d.grandTotal, color);
+	const rows = [["Subtotal", m(d.oneTimeSubtotal)]];
+	if (d.discount > 0) rows.push(["Discount", `- ${m(d.discount)}`]);
+	rows.push(["Taxable Amount", m(d.taxable)]);
+	rows.push([d.gstRate > 0 ? `GST (${d.gstRate}%)` : "GST / Tax (0% / Exempt)", m(d.gstAmount)]);
+	r.table([{ label: "Description", w: cw * 0.62 }, { label: "Amount", w: cw * 0.38, align: "right" }], rows);
+	r.totalBox(totalLabel, d.grandTotal, color, amountInWords(d.grandTotal, d.currency));
 }
 
 function lineItemsTable(doc, r, d, ctx) {
@@ -614,12 +875,17 @@ function lineItemsTable(doc, r, d, ctx) {
 	const m = d.money;
 	r.table(
 		[
-			{ label: "Item", w: cw * 0.42 },
+			{ label: "Item & Scope", w: cw * 0.44 },
 			{ label: "Qty", w: cw * 0.1, align: "right" },
-			{ label: "Unit Price", w: cw * 0.24, align: "right" },
-			{ label: "Total", w: cw * 0.24, align: "right" },
+			{ label: "Unit Price", w: cw * 0.23, align: "right" },
+			{ label: "Total", w: cw * 0.23, align: "right" },
 		],
-		d.lineItems.map((i) => [i.item, String(i.qty), m(i.unitPrice), m(i.total)]),
+		d.lineItems.map((i) => [
+			i.description ? `${i.item}\n${i.description}` : i.item,
+			String(i.qty),
+			m(i.unitPrice),
+			m(i.total),
+		]),
 	);
 }
 
@@ -627,33 +893,44 @@ function lineItemsTable(doc, r, d, ctx) {
 // QUOTATION
 // ═══════════════════════════════════════════════════════════════════════════════
 function renderQuotation(doc, r, d, ctx) {
-	headerBand(doc, ctx, d, "QUOTATION", `${d.documentNumber}\n${formatDate(d.issueDate)}`);
+	headerBand(doc, ctx, d, "QUOTATION", `${d.documentNumber}\nIssued: ${formatDate(d.issueDate)}`);
 	r.parties(
 		"From",
-		[d.agency.name, d.agency.email, d.agency.phone, d.agency.website],
+		[
+			d.agency.name,
+			d.agency.email,
+			d.agency.phone,
+			d.agency.gstin ? `GSTIN: ${d.agency.gstin}` : "",
+			`SAC: ${d.agency.sacCode}`,
+		],
 		"Quote For",
-		[d.company, d.clientName, d.clientEmail, d.clientPhone],
+		[
+			d.company,
+			d.clientName,
+			d.clientEmail,
+			d.clientAddress,
+			d.clientGstin ? `Client GSTIN: ${d.clientGstin}` : "",
+		],
 	);
-	r.kv("Project:", d.projectTitle);
+	r.kv("Project:", `${d.projectTitle} (${d.projectTypeLabel})`);
+	r.kv("Estimated Timeline:", d.timeline);
 	r.kv("Valid Until:", `${formatDate(d.dueDate)} (${d.validityDays} days)`);
 	doc.moveDown(0.3);
-	r.sectionTitle(null, "Quotation Details");
+	r.sectionTitle(null, "Quotation Line Items");
 	lineItemsTable(doc, r, d, ctx);
 	billingSummary(doc, r, d, ctx, { totalLabel: "Grand Total" });
-	r.sectionTitle(null, "Payment Terms");
+	r.sectionTitle(null, "Commercial Terms");
 	r.bullets([
-		`${d.payment.advancePct}% advance to initiate work`,
-		`${d.payment.designPct}% upon design & layout approval`,
-		`${d.payment.launchPct}% prior to delivery / launch`,
-		"All figures are exclusive of applicable GST unless stated otherwise.",
-		`This quotation is valid for ${d.validityDays} days from the issue date.`,
+		`Payment Milestones: ${d.payment.advancePct}% advance · ${d.payment.designPct}% design/milestone · ${d.payment.launchPct}% launch`,
+		d.gstRate > 0 ? `GST @ ${d.gstRate}% included in Grand Total above.` : "No GST applied on this quotation (unregistered / zero-rated).",
+		`Valid for ${d.validityDays} calendar days from ${formatDate(d.issueDate)}.`,
 	]);
 	if (d.notes) {
 		r.sectionTitle(null, "Notes");
 		r.para(d.notes);
 	}
-	doc.moveDown(1.0);
-	r.para("Accepted & Approved By:");
+	doc.moveDown(0.6);
+	r.para("Accepted & Approved By:", { bold: true });
 	signatureLines(doc, r, d, ctx);
 }
 
@@ -661,36 +938,62 @@ function renderQuotation(doc, r, d, ctx) {
 // INVOICE
 // ═══════════════════════════════════════════════════════════════════════════════
 function renderInvoice(doc, r, d, ctx) {
-	const { left, cw, FONT, FONT_BOLD } = ctx;
-	headerBand(doc, ctx, d, "INVOICE", `${d.documentNumber}`);
+	const { left, cw, FONT } = ctx;
+	headerBand(doc, ctx, d, d.gstRate > 0 && d.agency.gstin ? "TAX INVOICE" : "INVOICE", `${d.documentNumber}\nStatus: ${d.invoiceStatus}`);
 	r.parties(
 		"Billed By",
-		[d.agency.name, d.agency.email, d.agency.phone, d.agency.gstin ? `GSTIN: ${d.agency.gstin}` : ""],
+		[
+			d.agency.name,
+			d.agency.email,
+			d.agency.phone,
+			`${d.agency.city}, ${d.agency.country}`,
+			d.agency.gstin ? `GSTIN: ${d.agency.gstin}` : "",
+			d.agency.pan ? `PAN: ${d.agency.pan}` : "",
+			`Service SAC: ${d.agency.sacCode}`,
+		],
 		"Billed To",
-		[d.company, d.clientName, d.clientEmail, d.clientAddress],
+		[
+			d.company,
+			d.clientName,
+			d.clientEmail,
+			d.clientPhone,
+			d.clientAddress,
+			d.clientGstin ? `Client GSTIN: ${d.clientGstin}` : "",
+		],
 	);
-	r.kv("Invoice Date:", formatDate(d.issueDate), { labelWidth: cw * 0.2 });
-	r.kv("Due Date:", formatDate(d.dueDate), { labelWidth: cw * 0.2 });
-	r.kv("Status:", d.status, { labelWidth: cw * 0.2 });
-	if (d.projectTitle) r.kv("Project:", d.projectTitle, { labelWidth: cw * 0.2 });
+	r.kv("Invoice Number:", d.documentNumber, { labelWidth: cw * 0.24 });
+	r.kv("Invoice Date:", formatDate(d.issueDate), { labelWidth: cw * 0.24 });
+	r.kv("Payment Due Date:", formatDate(d.dueDate), { labelWidth: cw * 0.24 });
+	r.kv("Engagement:", `${d.projectTitle} (${d.projectTypeLabel})`, { labelWidth: cw * 0.24 });
 	doc.moveDown(0.3);
-	r.sectionTitle(null, "Invoice Items");
+	r.sectionTitle(null, "Billed Services");
 	lineItemsTable(doc, r, d, ctx);
-	billingSummary(doc, r, d, ctx, { totalLabel: "Amount Due", color: "#047857" });
-	r.sectionTitle(null, "Payment Details");
-	if (d.agency.bank) r.para(d.agency.bank);
-	else r.para("Bank / UPI payment details will be shared separately. Please use the invoice number as the payment reference.");
+	billingSummary(doc, r, d, ctx, { totalLabel: "Total Amount Due", color: GREEN });
+	r.sectionTitle(null, "Payment Instructions & Tax Notes");
+	if (d.agency.bank || d.agency.upiId) {
+		if (d.agency.bank) r.para(d.agency.bank);
+		if (d.agency.upiId) r.para(`UPI ID: ${d.agency.upiId}`, { bold: true });
+	} else {
+		r.para(`Remit via Bank Transfer / UPI using Invoice Reference "${d.documentNumber}" (details available via ${d.agency.email}).`);
+	}
 	r.bullets([
-		`Please make payment by ${formatDate(d.dueDate)}.`,
-		"Late payments may attract service suspension as per the agreed terms.",
-		"All figures are inclusive of GST where applicable.",
+		`Please complete payment by ${formatDate(d.dueDate)}.`,
+		d.gstRate > 0
+			? `Tax Notice: Amounts itemized above are subtotal + ${d.gstRate}% GST (${d.money(d.gstAmount)}).`
+			: "Tax Notice: No GST charged (supplier unregistered / zero-rated export of services).",
+		"Late payments exceeding 7 days past due date may pause scheduled sprint/hosting support.",
 	]);
 	if (d.notes) {
 		r.sectionTitle(null, "Notes");
 		r.para(d.notes);
 	}
-	doc.moveDown(0.8);
-	doc.font(FONT).fontSize(8.5).fillColor(FAINT).text("This is a computer-generated invoice and does not require a physical signature.", left, doc.y, { width: cw });
+	doc.moveDown(0.6);
+	doc.font(FONT).fontSize(8.5).fillColor(FAINT).text(
+		`System-generated electronic invoice (${d.documentNumber}) issued by ${d.agency.name}.`,
+		left,
+		doc.y,
+		{ width: cw },
+	);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -698,53 +1001,55 @@ function renderInvoice(doc, r, d, ctx) {
 // ═══════════════════════════════════════════════════════════════════════════════
 function renderContract(doc, r, d, ctx) {
 	const { left, cw, FONT, FONT_BOLD } = ctx;
-	headerBand(doc, ctx, d, "SERVICE AGREEMENT", `${d.documentNumber}\n${formatDate(d.issueDate)}`);
-	r.para(`This Service Agreement ("Agreement") is entered into on ${formatDate(d.issueDate)} between:`);
+	headerBand(doc, ctx, d, "SERVICE AGREEMENT", `${d.documentNumber}\nEffective: ${formatDate(d.issueDate)}`);
+	r.para(`This Master Service Agreement ("Agreement") is entered into as of ${formatDate(d.issueDate)} by and between:`);
 	r.parties(
 		"Service Provider",
 		[d.agency.name, `${d.agency.title}: ${d.agency.founder}`, d.agency.email, `${d.agency.city}, ${d.agency.country}`],
 		"Client",
-		[d.company, d.clientName, d.clientEmail, d.clientPhone],
+		[d.company, d.clientName, d.clientEmail, d.clientPhone, d.clientAddress],
 	);
 	r.sectionTitle(null, "1. Engagement & Scope");
-	r.para(`The Service Provider agrees to deliver "${d.projectTitle}" as detailed in the associated proposal (${d.documentNumber}), including design, development, deployment and the agreed managed hosting & maintenance services.`);
-	r.subhead("Includes");
+	r.kv("Solution Category:", d.projectTypeLabel);
+	r.kv("Delivery Schedule:", d.timeline);
+	r.para(`Service Provider agrees to engineer and deliver "${d.projectTitle}" under Reference ${d.documentNumber} in accordance with the following deliverables:`);
+	if (d.projectSummary) r.para(d.projectSummary);
 	r.bullets(d.overviewIncludes);
 
 	r.sectionTitle(null, "2. Commercial Summary");
 	r.table(
 		[{ label: "Item", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
 		[
-			["Development", d.money(d.developmentTotal)],
-			["Launch Cost", d.money(d.launchTotal)],
-			[`Monthly Plan (${d.money(d.monthlyTotal)} × ${d.termMonths})`, d.money(d.monthlyPlanTotal)],
+			["Development Investment", d.money(d.developmentTotal)],
+			["Launch & Infrastructure Setup", d.money(d.launchTotal)],
+			[`Managed Hosting & Maintenance (${d.termMonths} mos × ${d.money(d.monthlyTotal)})`, d.money(d.monthlyPlanTotal)],
 		],
-		{ totalRow: [`${d.termYears}-Year Subtotal (Before GST)`, d.money(d.proposalSubtotal)] },
+		{ totalRow: [`${d.termYears}-Year Total Commitment (Excl. GST)`, d.money(d.proposalSubtotal)] },
 	);
 
 	renderContractTerms(doc, r, d, ctx, "3");
 
-	r.sectionTitle(null, "4. Acceptance & Signatures");
-	r.para("By signing below, both parties acknowledge that they have read, understood and agreed to the terms of this Agreement, which constitutes formal approval to commence the engagement.");
+	r.sectionTitle(null, "4. Execution & Signatures");
+	r.para("IN WITNESS WHEREOF, the parties execute this Agreement as of the Effective Date written above.");
 	doc.moveDown(0.4);
-	// Dual signature blocks
 	const block = (heading, lines) => {
-		r.ensure(120);
-		doc.font(FONT_BOLD).fontSize(11).fillColor(ACCENT).text(heading, left, doc.y);
-		doc.y += 8;
-		doc.font(FONT).fontSize(10).fillColor(MUTED).text(lines.filter(Boolean).join("   ·   "), left, doc.y, { width: cw });
+		r.ensure(110);
+		doc.font(FONT_BOLD).fontSize(10.5).fillColor(ACCENT).text(heading, left, doc.y);
+		doc.y += 6;
+		doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(lines.filter(Boolean).join("   ·   "), left, doc.y, { width: cw });
 		doc.y += 6;
 		["Name:", "Designation:", "Signature:", "Date:"].forEach((lbl) => {
-			r.ensure(24);
+			r.ensure(22);
 			const y = doc.y;
-			doc.font(FONT).fontSize(10).fillColor(INK).text(lbl, left, y, { width: 110 });
-			doc.moveTo(left + 120, y + 10).lineTo(ctx.right, y + 10).strokeColor(LINE).lineWidth(1).stroke();
-			doc.y = y + 22;
+			doc.font(FONT).fontSize(9.5).fillColor(INK).text(lbl, left, y, { width: 105 });
+			doc.moveTo(left + 115, y + 10).lineTo(ctx.right, y + 10).strokeColor(LINE).lineWidth(1).stroke();
+			doc.y = y + 20;
 		});
-		doc.moveDown(0.5);
+		doc.moveDown(0.4);
 	};
-	block("For the Service Provider", [d.agency.name]);
-	block("For the Client", [d.company]);
+	block("For Service Provider", [d.agency.name, d.agency.founder]);
+	block("For Client", [d.company, d.clientName]);
+	renderSignatureCertificate(doc, r, d, ctx);
 }
 
 const RENDERERS = {
@@ -755,8 +1060,8 @@ const RENDERERS = {
 };
 
 /**
- * @param {object} input Document data (see normalizeProposalData). `documentType`
- *   selects the layout (default "proposal").
+ * Generates a formatted A4 PDF buffer for the requested document type.
+ * @param {object} input Document payload (see normalizeProposalData).
  * @returns {Promise<Buffer>}
  */
 export function buildProposalPdfBuffer(input = {}) {
@@ -770,15 +1075,20 @@ export function buildProposalPdfBuffer(input = {}) {
 			doc.on("end", () => resolve(Buffer.concat(chunks)));
 			doc.on("error", reject);
 
+			let FONT = "Helvetica";
+			let FONT_BOLD = "Helvetica-Bold";
 			if (HAS_UNICODE_FONT) {
 				try {
 					doc.registerFont("Body", UNICODE_FONT_PATH);
+					doc.registerFont("BodyBold", UNICODE_BOLD_PATH);
+					FONT = "Body";
+					FONT_BOLD = "BodyBold";
 				} catch {
-					/* fall back to Helvetica */
+					FONT = "Helvetica";
+					FONT_BOLD = "Helvetica-Bold";
 				}
 			}
-			const FONT = HAS_UNICODE_FONT && doc._registeredFonts?.Body ? "Body" : "Helvetica";
-			const FONT_BOLD = FONT === "Body" ? "Body" : "Helvetica-Bold";
+
 			const ctx = {
 				left: doc.page.margins.left,
 				right: doc.page.width - doc.page.margins.right,
@@ -791,9 +1101,10 @@ export function buildProposalPdfBuffer(input = {}) {
 
 			(RENDERERS[d.documentType] || renderProposal)(doc, r, d, ctx);
 
-			// Footer / page numbers — skip the first page (cover/header).
+			// Footer / page numbers — skip cover page for proposals, show on all others or inner pages
 			const range = doc.bufferedPageRange();
-			for (let i = range.start + 1; i < range.start + range.count; i++) {
+			const startIdx = d.documentType === "proposal" && range.count > 1 ? range.start + 1 : range.start;
+			for (let i = startIdx; i < range.start + range.count; i++) {
 				doc.switchToPage(i);
 				const prevBottom = doc.page.margins.bottom;
 				doc.page.margins.bottom = 0;
@@ -803,7 +1114,9 @@ export function buildProposalPdfBuffer(input = {}) {
 					align: "left",
 					lineBreak: false,
 				});
-				doc.text(`Page ${i - range.start} of ${range.count - 1}`, ctx.left + ctx.cw / 2, fy, {
+				const pageNo = d.documentType === "proposal" && range.count > 1 ? i - range.start : i - range.start + 1;
+				const totalPages = d.documentType === "proposal" && range.count > 1 ? range.count - 1 : range.count;
+				doc.text(`Page ${pageNo} of ${totalPages}`, ctx.left + ctx.cw / 2, fy, {
 					width: ctx.cw / 2,
 					align: "right",
 					lineBreak: false,
@@ -818,4 +1131,4 @@ export function buildProposalPdfBuffer(input = {}) {
 	});
 }
 
-export { normalizeProposalData };
+export { normalizeProposalData, amountInWords, getProjectProfile };

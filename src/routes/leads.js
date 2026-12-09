@@ -25,6 +25,7 @@ import * as importExportCtrl from '../controllers/leads/importExportController.j
 import {
   validateSubmitLead, validateBulkUpdate, validateAddNote, validateContactLead,
   validateSendProposal, validateReviseProposal, validateDeclineProposal,
+  validateSendInvoice, validateClientAcceptProposal, validateClientDeclineProposal,
   validateSendContract, validateMarkLost, validateHoldLead, validateReopenLead,
   validateStatusTransition, validateUpdateLead, validateSignContract,
   validateMarkWon, validateListQuery, validateAddAttachment,
@@ -54,8 +55,10 @@ router.post('/submit', leadSubmitLimiter, requireTenantHeader, validateSubmitLea
 // deliberately no by-id/by-version public route (that variant was removed —
 // it looked up leads with no tenant scoping and no access-key check, letting
 // anyone who guessed a Mongo ObjectId view another tenant's proposal).
+router.get('/proposal/info/:accessKey', proposalCtrl.getPublicProposalInfoByKey);
 router.get('/proposal/view/:accessKey', proposalCtrl.trackProposalViewByKey);
-router.patch('/proposal/accept/:accessKey', proposalCtrl.clientAcceptProposal);
+router.patch('/proposal/accept/:accessKey', validateClientAcceptProposal, proposalCtrl.clientAcceptProposal);
+router.patch('/proposal/decline/:accessKey', validateClientDeclineProposal, proposalCtrl.clientDeclineProposal);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // AUTHENTICATED ROUTES
@@ -133,6 +136,9 @@ router.patch('/:id/proposal/accept', proposalCtrl.acceptProposal);
 router.patch('/:id/proposal/decline', validateDeclineProposal, proposalCtrl.declineProposal);
 router.get('/:id/proposal/history', proposalCtrl.getProposalHistory);
 router.get('/:id/proposal/:version', proposalCtrl.getProposalVersion);
+
+// Invoice lifecycle
+router.post('/:id/invoice', validateSendInvoice, proposalCtrl.sendInvoice);
 
 // Contract lifecycle
 router.post('/:id/contract', validateSendContract, contractCtrl.sendContract);

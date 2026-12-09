@@ -78,8 +78,10 @@ export const validateSendProposal = [
   body('quotedAmount').optional().isFloat({ min: 0 }).withMessage('quotedAmount must be a positive number'),
   body('quotedCurrency').optional().isLength({ min: 3, max: 3 }).isAlpha().withMessage('quotedCurrency must be a 3-letter currency code'),
   body('validUntil').optional().isISO8601().toDate().withMessage('validUntil must be a valid date'),
+  body('documentType').optional().isIn(['proposal', 'quotation', 'invoice', 'contract']).withMessage('Invalid documentType'),
   body('message').optional().trim().isLength({ max: 2000 }),
   body('attachmentName').optional().trim().isLength({ max: 200 }),
+  body('breakdown').optional().isObject(),
   handleValidationErrors,
 ];
 
@@ -89,8 +91,34 @@ export const validateReviseProposal = [
   body('quotedAmount').optional().isFloat({ min: 0 }),
   body('quotedCurrency').optional().isLength({ min: 3, max: 3 }).isAlpha(),
   body('validUntil').optional().isISO8601().toDate(),
+  body('documentType').optional().isIn(['proposal', 'quotation', 'invoice', 'contract']).withMessage('Invalid documentType'),
   body('message').optional().trim().isLength({ max: 2000 }),
   body('attachmentName').optional().trim().isLength({ max: 200 }),
+  body('breakdown').optional().isObject(),
+  handleValidationErrors,
+];
+
+export const validateSendInvoice = [
+  body('invoiceUrl').trim().notEmpty().isURL().withMessage('Valid invoice URL is required'),
+  body('invoiceNumber').optional().trim().isLength({ max: 60 }),
+  body('quotedAmount').optional().isFloat({ min: 0 }),
+  body('quotedCurrency').optional().isLength({ min: 3, max: 3 }).isAlpha(),
+  body('validUntil').optional().isISO8601().toDate(),
+  body('invoiceStatus').optional().isIn(['unpaid', 'paid', 'partial', 'Unpaid', 'Paid', 'Partial']),
+  body('message').optional().trim().isLength({ max: 2000 }),
+  body('attachmentName').optional().trim().isLength({ max: 200 }),
+  body('breakdown').optional().isObject(),
+  handleValidationErrors,
+];
+
+export const validateClientAcceptProposal = [
+  body('signatureName').trim().notEmpty().isLength({ max: 150 }).withMessage('Full legal name / signature is required'),
+  body('consentAccepted').optional().isBoolean().withMessage('consentAccepted must be boolean'),
+  handleValidationErrors,
+];
+
+export const validateClientDeclineProposal = [
+  body('declinedReason').trim().notEmpty().isLength({ max: 1000 }).withMessage('Decline reason / requested changes note is required'),
   handleValidationErrors,
 ];
 

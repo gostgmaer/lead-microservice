@@ -6,22 +6,48 @@ import Lead, { PRIORITY_ENUM } from '../models/Lead.js';
 import * as leadEmail from './leadEmailService.js';
 import AppError from '../utils/appError.js';
 import { config } from '../config/index.js';
+import axios from 'axios';
 import crypto from 'crypto';
 import { buildProposalPdfBuffer } from '../utils/proposalPdf.js';
 import { uploadFile } from '../utils/storage.js';
 import logger from '../utils/logger.js';
 import { blindIndex } from '../utils/encryption.js';
 import {
-  buildSearchConditions, VALID_TRANSITIONS, DUPLICATE_WINDOW_MS, submissionFingerprint, followUpBucket, nextPendingDue, validateQualification,
+  buildSearchConditions, VALID_TRANSITIONS, isValidTransition, DUPLICATE_WINDOW_MS, submissionFingerprint, followUpBucket, nextPendingDue, validateQualification,
 } from '../utils/leadRules.js';
 import { createNotification } from './notificationService.js';
 
 const DASH = config.dashboard.url;
 
+const DOC_PREFIX = {
+  proposal: 'P',
+  quotation: 'Q',
+  invoice: 'INV',
+  contract: 'SA',
+};
+
+function _formatDocNumber(docType, leadNumber, version) {
+  const prefix = DOC_PREFIX[docType] || 'P';
+  return `${prefix}-${String(leadNumber).padStart(5, '0')}-v${version}`;
+}
+
+function _resolveInternalFileUrl(fileUrl) {
+  if (!fileUrl) return fileUrl;
+  const serviceUrl = config.fileUpload?.serviceUrl;
+  if (serviceUrl && typeof fileUrl === 'string') {
+    const match = fileUrl.match(/https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(\/api\/files\/.+)$/i);
+    if (match) {
+      return `${String(serviceUrl).replace(/\/+$/, '')}${match[1]}`;
+    }
+  }
+  return fileUrl;
+}
+
 /** Helper to generate and store PDF on the backend */
 async function _generateAndStoreProposalPdf(proposalData, leadNumber, req) {
   const buffer = await buildProposalPdfBuffer(proposalData);
-  const fileName = `proposal-${leadNumber}-${Date.now()}.pdf`;
+  const docType = proposalData.documentType || proposalData.breakdown?.documentType || 'proposal';
+  const fileName = `${docType}-${leadNumber}-${Date.now()}.pdf`;
   return await uploadFile(buffer, fileName, 'application/pdf', req);
 }
 
@@ -513,7 +539,7 @@ export async function updateQualification(leadId, tenantId, payload, by) {
 
 // ─── Proposal Operations ──────────────────────────────────────────────────────
 
-const PROPOSAL_ALLOWED_STATUSES = ['new', 'reviewing', 'qualified', 'contacted', 'proposal_draft', 'negotiation'];
+const PROPOSAL_ALLOWED_STATUSES = ['new', 'reviewing', 'qualified', 'contacted', 'proposal_draft', 'negotiation', 'quotation_sent'];
 
 export async function sendProposal(leadId, tenantId, proposalData, sentBy, agentName = '', req = null) {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
@@ -521,20 +547,23 @@ export async function sendProposal(leadId, tenantId, proposalData, sentBy, agent
   if (!PROPOSAL_ALLOWED_STATUSES.includes(lead.status))
     throw AppError.unprocessable(`Cannot send proposal from status: ${lead.status}`);
 
+  const docType = proposalData.documentType || proposalData.breakdown?.documentType || 'proposal';
+  const version = lead.proposals.length + 1;
+  const proposalNumber = proposalData.documentNumber || _formatDocNumber(docType, lead.leadNumber, version);
+
   // Backend Atomic Generation: if no URL is provided, generate and store it now.
   let proposalUrl = proposalData.proposalUrl;
   if (!proposalUrl) {
-    logger.info('Backend generating proposal PDF atomically', { leadId });
-    proposalUrl = await _generateAndStoreProposalPdf(proposalData, lead.leadNumber, req);
+    logger.info('Backend generating proposal PDF atomically', { leadId, docType, proposalNumber });
+    proposalUrl = await _generateAndStoreProposalPdf({ ...proposalData, documentNumber: proposalNumber }, lead.leadNumber, req);
   }
 
-  const version = lead.proposals.length + 1;
-  const proposalNumber = `P-${String(lead.leadNumber).padStart(5, '0')}-v${version}`;
   const accessKey = crypto.randomUUID();
 
   lead.proposals.push({
     version,
     proposalNumber,
+    documentType: docType,
     proposalUrl,
     accessKey,
     quotedAmount: proposalData.quotedAmount,
@@ -556,7 +585,7 @@ export async function sendProposal(leadId, tenantId, proposalData, sentBy, agent
   lead.proposalSentAt = new Date();
   lead.proposalExpiresAt = proposalData.validUntil;
 
-  const nextStatus = proposalData.documentType === 'quotation' ? 'quotation_sent' : 'proposal_sent';
+  const nextStatus = docType === 'quotation' ? 'quotation_sent' : 'proposal_sent';
   await updateLeadStatus(lead, nextStatus, null, sentBy, agentName);
 
   leadEmail.sendProposalEmail(lead, {
@@ -575,7 +604,7 @@ export async function sendProposal(leadId, tenantId, proposalData, sentBy, agent
 export async function resendProposal(leadId, tenantId, messageOverride, sentBy, agentName = '') {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
   if (!lead) throw AppError.notFound('Lead not found');
-  const RESEND_ALLOWED = ['proposal_sent', 'proposal_viewed', 'proposal_expired'];
+  const RESEND_ALLOWED = ['proposal_sent', 'proposal_viewed', 'proposal_expired', 'quotation_sent'];
   if (!RESEND_ALLOWED.includes(lead.status))
     throw AppError.unprocessable(`Cannot resend proposal from status: ${lead.status}`);
   const activeEntry = lead.proposals[lead.activeProposalVersion - 1];
@@ -601,27 +630,30 @@ export async function resendProposal(leadId, tenantId, messageOverride, sentBy, 
 export async function reviseProposal(leadId, tenantId, data, revisedBy, agentName = '', req = null) {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
   if (!lead) throw AppError.notFound('Lead not found');
-  const REVISE_ALLOWED = ['proposal_declined', 'proposal_expired', 'proposal_sent', 'proposal_viewed', 'negotiation'];
+  const REVISE_ALLOWED = ['proposal_declined', 'proposal_expired', 'proposal_sent', 'proposal_viewed', 'quotation_sent', 'negotiation'];
   if (!REVISE_ALLOWED.includes(lead.status))
     throw AppError.unprocessable(`Cannot revise proposal from status: ${lead.status}`);
 
   if (lead.proposals[lead.activeProposalVersion - 1])
     lead.proposals[lead.activeProposalVersion - 1].status = 'revised';
 
+  const docType = data.documentType || data.breakdown?.documentType || 'proposal';
+  const version = lead.proposals.length + 1;
+  const proposalNumber = data.documentNumber || _formatDocNumber(docType, lead.leadNumber, version);
+
   // Backend Atomic Generation
   let proposalUrl = data.proposalUrl;
   if (!proposalUrl) {
-    logger.info('Backend revising proposal PDF atomically', { leadId });
-    proposalUrl = await _generateAndStoreProposalPdf(data, lead.leadNumber, req);
+    logger.info('Backend revising proposal PDF atomically', { leadId, docType, proposalNumber });
+    proposalUrl = await _generateAndStoreProposalPdf({ ...data, documentNumber: proposalNumber }, lead.leadNumber, req);
   }
 
-  const version = lead.proposals.length + 1;
-  const proposalNumber = `P-${String(lead.leadNumber).padStart(5, '0')}-v${version}`;
   const accessKey = crypto.randomUUID();
 
   lead.proposals.push({
     version,
     proposalNumber,
+    documentType: docType,
     proposalUrl,
     accessKey,
     quotedAmount: data.quotedAmount,
@@ -644,7 +676,7 @@ export async function reviseProposal(leadId, tenantId, data, revisedBy, agentNam
   lead.proposalSentAt = new Date();
   lead.proposalExpiresAt = data.validUntil;
   lead.proposalRevisionCount = (lead.proposalRevisionCount || 0) + 1;
-  lead.status = 'proposal_sent';
+  lead.status = docType === 'quotation' ? 'quotation_sent' : 'proposal_sent';
 
   lead.statusHistory.push({ status: 'proposal_revised', pipelineStage: lead.pipelineStage, changedBy: revisedBy, changedAt: new Date(), note: data.revisionNote });
   lead.statusHistory.push({ status: 'proposal_sent', pipelineStage: lead.pipelineStage, changedBy: revisedBy, changedAt: new Date(), note: `Revised version ${version} sent` });
@@ -686,30 +718,240 @@ export async function declineProposal(leadId, tenantId, { declinedReason, note }
   return lead;
 }
 
+/** Public read-only proposal metadata for the client review portal */
+export async function getPublicProposalInfo(accessKey) {
+  const lead = await Lead.findOne({ 'proposals.accessKey': accessKey, isDeleted: false });
+  if (!lead) throw AppError.notFound('Proposal not found');
+  const entry = lead.proposals.find((p) => p.accessKey === accessKey);
+  if (!entry) throw AppError.notFound('Proposal version not found');
+
+  const now = new Date();
+  const isExpired = Boolean(
+    (entry.status === 'sent' || entry.status === 'viewed') && entry.validUntil && new Date(entry.validUntil) < now
+  );
+  const canAct =
+    !isExpired &&
+    ['sent', 'viewed'].includes(entry.status) &&
+    ['proposal_sent', 'proposal_viewed', 'quotation_sent', 'invoice_sent', 'negotiation'].includes(lead.status);
+
+  return {
+    proposalNumber: entry.proposalNumber,
+    documentType: entry.documentType || entry.breakdown?.documentType || 'proposal',
+    version: entry.version,
+    status: isExpired ? 'expired' : entry.status,
+    leadStatus: lead.status,
+    canAct,
+    isExpired,
+    quotedAmount: entry.quotedAmount,
+    quotedCurrency: entry.quotedCurrency || lead.quotedCurrency || 'USD',
+    validUntil: entry.validUntil,
+    sentAt: entry.sentAt,
+    viewedAt: entry.viewedAt,
+    viewCount: entry.viewCount || 0,
+    acceptedAt: entry.acceptedAt,
+    acceptedSignature: entry.acceptedSignature,
+    acceptedConsent: entry.acceptedConsent,
+    documentSha256: entry.documentSha256,
+    signedPdfUrl: entry.signedPdfUrl,
+    declinedReason: entry.declinedReason,
+    attachmentName: entry.attachmentName,
+    breakdown: entry.breakdown,
+    projectName: entry.breakdown?.projectName || lead.projectName || lead.subject,
+    projectType: lead.projectType,
+    client: {
+      firstName: lead.firstName,
+      lastName: lead.lastName,
+      company: lead.company,
+      email: lead.email,
+    },
+  };
+}
+
 /** Public method for client-side acceptance via accessKey */
-export async function clientAcceptProposal(accessKey, { ip, userAgent, signatureName = '' } = {}) {
+export async function clientAcceptProposal(accessKey, { ip, userAgent, signatureName = '', consentAccepted = true, req = null } = {}) {
+  const cleanSignature = String(signatureName || '').trim();
+  if (!cleanSignature) {
+    throw AppError.badRequest('Full legal name / electronic signature is required');
+  }
+  if (consentAccepted === false) {
+    throw AppError.badRequest('Electronic signature consent must be accepted before signing');
+  }
+
   const lead = await Lead.findOne({ 'proposals.accessKey': accessKey, isDeleted: false });
   if (!lead) throw AppError.notFound('Proposal not found');
 
   const entry = lead.proposals.find((p) => p.accessKey === accessKey);
   if (!entry) throw AppError.notFound('Proposal version not found');
 
-  const ACCEPT_ALLOWED = ['draft', 'sent', 'viewed']; // within the proposal itself
-  if (!['proposal_sent', 'proposal_viewed', 'negotiation'].includes(lead.status)) {
+  if (!['proposal_sent', 'proposal_viewed', 'quotation_sent', 'invoice_sent', 'negotiation'].includes(lead.status)) {
     throw AppError.unprocessable(`This proposal is no longer in a state that can be accepted (status: ${lead.status}).`);
+  }
+  if (entry.validUntil && new Date(entry.validUntil) < new Date()) {
+    throw AppError.unprocessable('This proposal has expired. Please request a revised proposal.');
+  }
+
+  // Compute cryptographic SHA-256 of the executed PDF (fallback to canonical breakdown digest if unreachable)
+  let documentSha256 = '';
+  try {
+    const fetchUrl = _resolveInternalFileUrl(entry.proposalUrl);
+    if (fetchUrl && /^https?:\/\//i.test(fetchUrl)) {
+      const pdfRes = await axios.get(fetchUrl, { responseType: 'arraybuffer', timeout: 5000 });
+      documentSha256 = crypto.createHash('sha256').update(Buffer.from(pdfRes.data)).digest('hex');
+    }
+  } catch (err) {
+    logger.warn('Could not fetch original proposal PDF for SHA-256 hashing; falling back to canonical payload digest', { error: err.message });
+  }
+  if (!documentSha256) {
+    documentSha256 = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({
+        proposalNumber: entry.proposalNumber,
+        quotedAmount: entry.quotedAmount,
+        quotedCurrency: entry.quotedCurrency,
+        breakdown: entry.breakdown || null,
+      }))
+      .digest('hex');
+  }
+
+  const acceptedAt = new Date();
+  let signedPdfUrl = '';
+  try {
+    const docType = entry.documentType || entry.breakdown?.documentType || 'proposal';
+    const breakdown = entry.breakdown || {};
+    const signedBuffer = await buildProposalPdfBuffer({
+      ...breakdown,
+      documentType: docType,
+      documentNumber: entry.proposalNumber,
+      client: {
+        firstName: lead.firstName,
+        lastName: lead.lastName,
+        email: lead.email,
+        company: lead.company,
+        phone: lead.phone,
+        address: breakdown.clientAddress,
+        gstin: breakdown.clientGstin,
+      },
+      projectName: breakdown.projectName || lead.projectName || lead.subject || 'Project Proposal',
+      projectType: lead.projectType || 'webapp',
+      quotedAmount: entry.quotedAmount,
+      currency: entry.quotedCurrency || breakdown.currency || 'USD',
+      validUntil: entry.validUntil,
+      signatureCertificate: {
+        signerName: cleanSignature,
+        signedAt: acceptedAt.toISOString(),
+        signerIp: ip || 'unknown',
+        documentSha256,
+      },
+    });
+    const signedName = `signed-${docType}-${lead.leadNumber}-v${entry.version}-${Date.now()}.pdf`;
+    signedPdfUrl = await uploadFile(signedBuffer, signedName, 'application/pdf', req || { protocol: 'http', get: () => 'localhost' });
+  } catch (err) {
+    logger.warn('Failed to generate or upload countersigned PDF certificate', { error: err.message });
   }
 
   // Update entry tracking
   entry.status = 'accepted';
-  entry.acceptedAt = new Date();
+  entry.acceptedAt = acceptedAt;
   entry.acceptedIp = ip;
   entry.acceptedUserAgent = userAgent;
-  if (signatureName) entry.message = `[Digital Signature] ${signatureName} | ${entry.message || ''}`;
+  entry.acceptedSignature = cleanSignature;
+  entry.acceptedConsent = true;
+  entry.documentSha256 = documentSha256;
+  if (signedPdfUrl) entry.signedPdfUrl = signedPdfUrl;
+  entry.message = `[Digital Signature] ${cleanSignature} | SHA256:${documentSha256}${entry.message ? ` | ${entry.message}` : ''}`;
 
   // Update lead status
-  await updateLeadStatus(lead, 'proposal_accepted', `Client accepted via secure link (IP: ${ip})`, null);
+  await updateLeadStatus(lead, 'proposal_accepted', `Client signed electronically as "${cleanSignature}" (SHA-256: ${documentSha256.slice(0, 12)}..., IP: ${ip})`, null);
 
+  return { lead, proposalNumber: entry.proposalNumber, documentSha256, signedPdfUrl: entry.signedPdfUrl || entry.proposalUrl, acceptedAt };
+}
+
+/** Public method for client-side decline / request changes via accessKey */
+export async function clientDeclineProposal(accessKey, { ip, declinedReason = '' } = {}) {
+  const cleanReason = String(declinedReason || '').trim();
+  if (!cleanReason) {
+    throw AppError.badRequest('Please provide a reason or change request note.');
+  }
+
+  const lead = await Lead.findOne({ 'proposals.accessKey': accessKey, isDeleted: false });
+  if (!lead) throw AppError.notFound('Proposal not found');
+  const entry = lead.proposals.find((p) => p.accessKey === accessKey);
+  if (!entry) throw AppError.notFound('Proposal version not found');
+
+  if (!['proposal_sent', 'proposal_viewed', 'quotation_sent', 'invoice_sent', 'negotiation'].includes(lead.status)) {
+    throw AppError.unprocessable(`This proposal cannot be declined in its current state (status: ${lead.status}).`);
+  }
+
+  entry.status = 'declined';
+  entry.declinedReason = cleanReason;
+  lead.proposalDeclinedReason = cleanReason;
+
+  await updateLeadStatus(lead, 'proposal_declined', `Client requested changes / declined via secure link (IP: ${ip}): ${cleanReason}`, null);
   return { lead, proposalNumber: entry.proposalNumber };
+}
+
+/** Persist and email a formal Tax Invoice / Invoice for a lead */
+export async function sendInvoice(leadId, tenantId, invoiceData, sentBy, agentName = '', req = null) {
+  const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
+  if (!lead) throw AppError.notFound('Lead not found');
+  if (['archived', 'disqualified', 'spam'].includes(lead.status)) {
+    throw AppError.unprocessable(`Cannot issue invoice from status: ${lead.status}`);
+  }
+
+  const version = (lead.invoices?.length || 0) + 1;
+  const invoiceNumber = invoiceData.invoiceNumber || _formatDocNumber('invoice', lead.leadNumber, version);
+
+  let invoiceUrl = invoiceData.invoiceUrl;
+  if (!invoiceUrl) {
+    invoiceUrl = await _generateAndStoreProposalPdf(
+      { ...invoiceData, documentType: 'invoice', documentNumber: invoiceNumber },
+      lead.leadNumber,
+      req,
+    );
+  }
+
+  lead.invoices.push({
+    version,
+    invoiceNumber,
+    invoiceUrl,
+    quotedAmount: invoiceData.quotedAmount,
+    quotedCurrency: invoiceData.quotedCurrency || lead.quotedCurrency || 'USD',
+    invoiceStatus: invoiceData.invoiceStatus || 'Unpaid',
+    dueDate: invoiceData.validUntil,
+    sentAt: new Date(),
+    sentBy,
+    message: invoiceData.message,
+    attachmentName: invoiceData.attachmentName,
+    breakdown: invoiceData.breakdown,
+  });
+  lead.invoiceUrl = invoiceUrl;
+  lead.invoiceNumber = invoiceNumber;
+  lead.invoiceSentAt = new Date();
+
+  if (isValidTransition(lead.status, 'invoice_sent')) {
+    await updateLeadStatus(lead, 'invoice_sent', `Invoice ${invoiceNumber} issued (${invoiceData.quotedCurrency || lead.quotedCurrency || 'USD'} ${invoiceData.quotedAmount ?? 0})`, sentBy, agentName);
+  } else {
+    lead.notes.push({
+      content: `Invoice ${invoiceNumber} issued (${invoiceData.quotedCurrency || lead.quotedCurrency || 'USD'} ${invoiceData.quotedAmount ?? 0})`,
+      isInternal: true,
+      createdAt: new Date(),
+      createdBy: sentBy,
+    });
+    await lead.save();
+  }
+
+  leadEmail.sendProposalEmail(lead, {
+    proposalNumber: invoiceNumber,
+    proposalUrl: invoiceUrl,
+    pdfUrl: invoiceUrl,
+    quotedAmount: invoiceData.quotedAmount,
+    quotedCurrency: invoiceData.quotedCurrency || lead.quotedCurrency || 'USD',
+    validUntil: invoiceData.validUntil,
+    message: invoiceData.message || `Please find your formal invoice ${invoiceNumber} attached for review.`,
+    attachmentName: invoiceData.attachmentName,
+  });
+
+  return { lead, version, invoiceNumber, invoiceUrl };
 }
 
 export async function trackProposalView(accessKey) {
@@ -726,7 +968,13 @@ export async function trackProposalView(accessKey) {
     lead.statusHistory.push({ status: 'proposal_viewed', changedBy: null, changedAt: new Date(), note: 'Auto-tracked via secure view link' });
   }
   await lead.save();
-  return { lead, proposalUrl: entry.proposalUrl, attachmentName: entry.attachmentName };
+  const targetUrl = entry.signedPdfUrl || entry.proposalUrl;
+  return {
+    lead,
+    proposalUrl: targetUrl,
+    internalProposalUrl: _resolveInternalFileUrl(targetUrl),
+    attachmentName: entry.attachmentName,
+  };
 }
 
 // ─── Contract Operations ──────────────────────────────────────────────────────

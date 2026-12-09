@@ -47,3 +47,65 @@ test('config.app.env drives NODE_ENV=production errorHandler check', async () =>
   assert.equal(jsonSent.debug, undefined);
   assert.doesNotMatch(jsonSent.message, /internal\.cosmos\.azure\.com/);
 });
+
+test('proposalPdf generates valid PDFs with dynamic project profiles, currency words, tax logic, and ESIGN audit certificate', async () => {
+  const {
+    buildProposalPdfBuffer,
+    normalizeProposalData,
+    amountInWords,
+    getProjectProfile,
+  } = await import('../src/utils/proposalPdf.js');
+
+  const profile = getProjectProfile('ai_agents');
+  assert.match(profile.subtitle, /AI Agent Systems/i);
+  assert.ok(Array.isArray(profile.overviewIncludes) && profile.overviewIncludes.length > 0);
+
+  assert.match(amountInWords(150000, 'USD'), /One Hundred Fifty Thousand US Dollars Only/i);
+  assert.match(amountInWords(150000, 'INR'), /One Lakh Fifty Thousand Rupees Only/i);
+
+  const normalizedInv = normalizeProposalData({
+    documentType: 'invoice',
+    projectName: 'Autonomous Agent Suite',
+    projectType: 'ai_agents',
+    currency: 'USD',
+    development: { items: [{ component: 'Agent Core', amount: 12000 }] },
+    launch: { total: 500 },
+    discount: 500,
+    // Omit gstRate — must default to 0 (no silent tax override)
+  });
+  assert.equal(normalizedInv.gstRate, 0);
+  assert.equal(normalizedInv.gstAmount, 0);
+  assert.equal(normalizedInv.grandTotal, 12000);
+  assert.equal(normalizedInv.currency, 'USD');
+
+  const baseBuf = await buildProposalPdfBuffer({
+    documentType: 'proposal',
+    documentNumber: 'P-00013-v1',
+    projectName: 'Autonomous Agent Suite',
+    projectType: 'ai_agents',
+    currency: 'USD',
+    timeline: '6–8 Weeks',
+    client: { firstName: 'Jane', lastName: 'Doe', company: 'Acme AI', email: 'jane@acme.ai' },
+    development: { items: [{ component: 'Orchestration Engine', amount: 25000 }] },
+    launch: { total: 1000 },
+  });
+  assert.ok(Buffer.isBuffer(baseBuf) && baseBuf.subarray(0, 5).toString('utf8') === '%PDF-');
+
+  const signedBuf = await buildProposalPdfBuffer({
+    documentType: 'proposal',
+    documentNumber: 'P-00013-v1',
+    projectName: 'Autonomous Agent Suite',
+    projectType: 'ai_agents',
+    currency: 'USD',
+    client: { firstName: 'Jane', lastName: 'Doe', company: 'Acme AI', email: 'jane@acme.ai' },
+    development: { items: [{ component: 'Orchestration Engine', amount: 25000 }] },
+    launch: { total: 1000 },
+    signatureCertificate: {
+      signerName: 'Jane Doe',
+      signedAt: '2026-12-09T08:00:00.000Z',
+      signerIp: '203.0.113.10',
+      documentSha256: 'a'.repeat(64),
+    },
+  });
+  assert.ok(signedBuf.length > baseBuf.length, 'Signed countersigned PDF should include the ESIGN Audit Certificate page');
+});

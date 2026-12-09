@@ -70,11 +70,17 @@ export const getProposalVersion = catchAsync(async (req, res) => {
   return sendSuccess(res, { data: entry, message: 'Proposal version' });
 });
 
+// GET /api/leads/proposal/info/:accessKey — public read-only summary + status
+export const getPublicProposalInfoByKey = catchAsync(async (req, res) => {
+  const data = await leadService.getPublicProposalInfo(req.params.accessKey);
+  return sendSuccess(res, { data, message: 'Proposal details' });
+});
+
 // GET /api/leads/proposal/view/:accessKey — public, secure tracking
 export const trackProposalViewByKey = catchAsync(async (req, res) => {
-  const { proposalUrl, attachmentName } = await leadService.trackProposalView(req.params.accessKey);
+  const { proposalUrl, internalProposalUrl, attachmentName } = await leadService.trackProposalView(req.params.accessKey);
   try {
-    const upstream = await axios.get(proposalUrl, { responseType: 'stream', timeout: 15000 });
+    const upstream = await axios.get(internalProposalUrl || proposalUrl, { responseType: 'stream', timeout: 15000 });
     const safeName = String(attachmentName || 'proposal.pdf').replace(/[\r\n"\\]/g, '_');
     res.setHeader('Content-Type', upstream.headers['content-type'] || 'application/pdf');
     if (upstream.headers['content-length']) {
@@ -91,13 +97,50 @@ export const trackProposalViewByKey = catchAsync(async (req, res) => {
 
 // PATCH /api/leads/proposal/accept/:accessKey — public, client-side acceptance
 export const clientAcceptProposal = catchAsync(async (req, res) => {
-  const { signatureName } = req.body;
-  const { proposalNumber } = await leadService.clientAcceptProposal(req.params.accessKey, {
+  const { signatureName, consentAccepted } = req.body;
+  const result = await leadService.clientAcceptProposal(req.params.accessKey, {
     ip: req.ip,
     userAgent: req.headers['user-agent'],
     signatureName,
+    consentAccepted,
+    req,
   });
-  return sendSuccess(res, { message: `Proposal ${proposalNumber} has been successfully accepted. We will contact you shortly.` });
+  return sendSuccess(res, {
+    data: {
+      proposalNumber: result.proposalNumber,
+      documentSha256: result.documentSha256,
+      signedPdfUrl: result.signedPdfUrl,
+      acceptedAt: result.acceptedAt,
+    },
+    message: `Proposal ${result.proposalNumber} has been successfully accepted. We will contact you shortly.`,
+  });
+});
+
+// PATCH /api/leads/proposal/decline/:accessKey — public, client-side decline / request changes
+export const clientDeclineProposal = catchAsync(async (req, res) => {
+  const { declinedReason } = req.body;
+  const { proposalNumber } = await leadService.clientDeclineProposal(req.params.accessKey, {
+    ip: req.ip,
+    declinedReason,
+  });
+  return sendSuccess(res, {
+    data: { proposalNumber },
+    message: `Feedback for ${proposalNumber} recorded. Our team will follow up shortly.`,
+  });
+});
+
+// POST /api/leads/:id/invoice — CRM staff send & persist formal Tax Invoice
+export const sendInvoice = catchAsync(async (req, res) => {
+  const agentName = req.user.name || req.user.email;
+  const { version, invoiceNumber, invoiceUrl } = await leadService.sendInvoice(
+    req.params.id,
+    req.tenantId,
+    req.body,
+    req.user.id,
+    agentName,
+    req,
+  );
+  return sendCreated(res, { data: { version, invoiceNumber, invoiceUrl }, message: `Invoice ${invoiceNumber} sent` });
 });
 
 // GET /api/leads/proposals/stats
