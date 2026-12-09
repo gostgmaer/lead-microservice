@@ -52,7 +52,7 @@ export const sendEmail = async (options) => {
 		// draw from — fall back to the platform default. Soft, not required:
 		// notification-service's own tenant middleware already treats a
 		// missing x-tenant-id as "use my configured default", not an error.
-		const tenantId = config.tenant.defaultTenantId || '';
+		const tenantId = (options.tenantId || config.tenant.defaultTenantId || 'easydev').trim();
 		// Auto-generate idempotency key matching the pattern used across all services:
 		// {template_lowercase}-{tenantId}-{recipient}
 		const resolvedIdempotencyKey =
@@ -100,6 +100,7 @@ export const sendNewsletterSubscriptionConfirmation = async (subscriber) => {
 		const confirmationUrl = `${config.dashboard.url}/newsletter/confirm?token=${subscriber.confirmationToken}`;
 		await sendEmail({
 			to: subscriber.email,
+			tenantId: subscriber.tenantId,
 			templateId: "NEWSLETTER_SUBSCRIBE_CONFIRMATION",
 			path: extractPath(confirmationUrl),
 			data: {
@@ -110,7 +111,7 @@ export const sendNewsletterSubscriptionConfirmation = async (subscriber) => {
 			},
 		});
 	} catch (error) {
-		logger.error("Failed to send newsletter subscription confirmation email:", error);
+		logger.error("Failed to send newsletter subscription confirmation email:", { error: error.message });
 		throw error;
 	}
 };
@@ -124,6 +125,7 @@ export const sendNewsletterWelcomeConfirmed = async (subscriber) => {
 		const unsubscribeUrl = `${config.dashboard.url}/newsletter/unsubscribe?email=${encodeURIComponent(subscriber.email)}`;
 		await sendEmail({
 			to: subscriber.email,
+			tenantId: subscriber.tenantId,
 			templateId: "NEWSLETTER_WELCOME",
 			path: extractPath(unsubscribeUrl),
 			data: {
@@ -134,7 +136,7 @@ export const sendNewsletterWelcomeConfirmed = async (subscriber) => {
 			},
 		});
 	} catch (error) {
-		logger.error("Failed to send newsletter welcome email:", error);
+		logger.error("Failed to send newsletter welcome email:", { error: error.message });
 		throw error;
 	}
 };
@@ -148,6 +150,7 @@ export const sendNewsletterResubscribeWelcome = async (subscriber) => {
 		const unsubscribeUrl = `${config.dashboard.url}/newsletter/unsubscribe?email=${encodeURIComponent(subscriber.email)}`;
 		await sendEmail({
 			to: subscriber.email,
+			tenantId: subscriber.tenantId,
 			templateId: "NEWSLETTER_RESUBSCRIBE",
 			path: extractPath(unsubscribeUrl),
 			data: {
@@ -158,7 +161,7 @@ export const sendNewsletterResubscribeWelcome = async (subscriber) => {
 			},
 		});
 	} catch (error) {
-		logger.error("Failed to send newsletter re-subscribe welcome email:", error);
+		logger.error("Failed to send newsletter re-subscribe welcome email:", { error: error.message });
 		throw error;
 	}
 };
@@ -171,6 +174,7 @@ export const sendNewsletterFarewell = async (subscriber) => {
 	try {
 		await sendEmail({
 			to: subscriber.email,
+			tenantId: subscriber.tenantId,
 			templateId: "NEWSLETTER_FAREWELL",
 			path: '/newsletter/unsubscribe',
 			data: {
@@ -180,7 +184,7 @@ export const sendNewsletterFarewell = async (subscriber) => {
 			},
 		});
 	} catch (error) {
-		logger.error("Failed to send newsletter farewell email:", error);
+		logger.error("Failed to send newsletter farewell email:", { error: error.message });
 		throw error;
 	}
 };

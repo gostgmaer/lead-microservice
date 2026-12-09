@@ -120,6 +120,21 @@ const PROFILES = {
   },
 };
 
+const PROJECT_TYPE_ALIASES = {
+  redesign: 'website',
+  maintenance: 'other',
+  consulting: 'other',
+  ai_automation: 'other',
+  ai_agents: 'other',
+  api_integration: 'webapp',
+  dedicated_development: 'other',
+};
+
+const SUPPORTED_PROJECT_TYPES = [
+  ...Object.keys(PROFILES),
+  ...Object.keys(PROJECT_TYPE_ALIASES),
+];
+
 // ─── What each category includes ─────────────────────────────────────────────
 const CATEGORY_DETAILS = {
   design:            { label: 'UI/UX Design',            includes: ['User research & wireframing', 'High-fidelity mockups', 'Interactive prototype', 'Design system / style guide', 'Responsive layouts'] },
@@ -312,16 +327,19 @@ router.post('/estimate', estimateValidation, validateRequest, (req, res, next) =
       customBreakdown,
     } = req.body;
 
+    const requestedProjectType = projectType;
+    const resolvedProjectType = PROJECT_TYPE_ALIASES[projectType] || projectType;
+
     // VALIDATION FIX: Ensure projectType and complexityLevel exist in PROFILES
     // Prevents 500 errors from accessing undefined profile keys
-    if (!PROFILES[projectType]) {
+    if (!PROFILES[resolvedProjectType]) {
       throw new BadRequestError(
-        `Invalid projectType: "${projectType}". Allowed: ${Object.keys(PROFILES).join(', ')}`
+        `Invalid projectType: "${projectType}". Allowed: ${SUPPORTED_PROJECT_TYPES.join(', ')}`
       );
     }
-    if (!PROFILES[projectType][complexityLevel]) {
+    if (!PROFILES[resolvedProjectType][complexityLevel]) {
       throw new BadRequestError(
-        `Invalid complexityLevel: "${complexityLevel}" for projectType "${projectType}". Allowed: ${Object.keys(PROFILES[projectType]).join(', ')}`
+        `Invalid complexityLevel: "${complexityLevel}" for projectType "${projectType}". Allowed: ${Object.keys(PROFILES[resolvedProjectType]).join(', ')}`
       );
     }
 
@@ -342,7 +360,7 @@ router.post('/estimate', estimateValidation, validateRequest, (req, res, next) =
     }
 
     // ── Pick profile ───────────────────────────────────────────────────────
-    const profileGroup = PROFILES[projectType] ?? PROFILES.website;
+    const profileGroup = PROFILES[resolvedProjectType] ?? PROFILES.website;
     const profile      = profileGroup[complexityLevel] ?? profileGroup.standard;
 
     // ── Build ratios either from profile or from customBreakdown ──────────
@@ -370,7 +388,7 @@ router.post('/estimate', estimateValidation, validateRequest, (req, res, next) =
     // ── Recommended scenario ───────────────────────────────────────────────
     // Pick "best" server tier by project type
     const tierIndexMap = { website: 0, webapp: 1, ecommerce: 1, mobile: 1, other: 1 };
-    const recTierIndex = Math.min(tierIndexMap[projectType] ?? 1, serverCosts.length - 1);
+    const recTierIndex = Math.min(tierIndexMap[resolvedProjectType] ?? 1, serverCosts.length - 1);
     const recTier      = serverCosts[recTierIndex];
 
     res.status(200).json({
@@ -380,7 +398,7 @@ router.post('/estimate', estimateValidation, validateRequest, (req, res, next) =
         summary: {
           projectName,
           currency,
-          projectType,
+          projectType: requestedProjectType,
           complexityLevel,
           complexityDescription: profile.description,
           totalProjectCost: total,
@@ -499,7 +517,7 @@ router.get('/profiles', (_req, res) => {
     success: true,
     message: 'Available profiles',
     data: {
-      projectTypes:    Object.keys(PROFILES),
+      projectTypes:    SUPPORTED_PROJECT_TYPES,
       complexityLevels: ['basic', 'standard', 'advanced', 'enterprise'],
       profiles,
       serverTiers:     SERVER_TIERS.map(({ tier, suitableFor, monthly, specs, bestFor }) => ({

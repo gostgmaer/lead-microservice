@@ -25,6 +25,7 @@ before(async () => {
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  process.env.NO_PROXY = [process.env.NO_PROXY, '127.0.0.1', 'localhost'].filter(Boolean).join(',');
   process.env.EMAIL_SERVICE_URL = `http://127.0.0.1:${server.address().port}`;
   process.env.ADMIN_EMAIL = 'admin@test.example';
   process.env.LEAD_EMAIL_RETRY_DELAY_MS = '5';

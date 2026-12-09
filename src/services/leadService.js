@@ -513,7 +513,7 @@ export async function updateQualification(leadId, tenantId, payload, by) {
 
 // ─── Proposal Operations ──────────────────────────────────────────────────────
 
-const PROPOSAL_ALLOWED_STATUSES = ['qualified', 'contacted', 'proposal_draft', 'negotiation'];
+const PROPOSAL_ALLOWED_STATUSES = ['new', 'reviewing', 'qualified', 'contacted', 'proposal_draft', 'negotiation'];
 
 export async function sendProposal(leadId, tenantId, proposalData, sentBy, agentName = '', req = null) {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
@@ -726,7 +726,7 @@ export async function trackProposalView(accessKey) {
     lead.statusHistory.push({ status: 'proposal_viewed', changedBy: null, changedAt: new Date(), note: 'Auto-tracked via secure view link' });
   }
   await lead.save();
-  return { lead, proposalUrl: entry.proposalUrl };
+  return { lead, proposalUrl: entry.proposalUrl, attachmentName: entry.attachmentName };
 }
 
 // ─── Contract Operations ──────────────────────────────────────────────────────

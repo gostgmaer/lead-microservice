@@ -7,8 +7,8 @@ import crypto from 'node:crypto';
 // ─── Status transitions ─────────────────────────────────────────────────────
 // `reviewing` is the optional triage step between `new` and `qualified`.
 export const VALID_TRANSITIONS = {
-  new:               ['reviewing', 'contacted', 'qualified', 'disqualified', 'on_hold', 'archived'],
-  reviewing:         ['contacted', 'qualified', 'disqualified', 'on_hold', 'archived'],
+  new:               ['reviewing', 'contacted', 'qualified', 'proposal_draft', 'proposal_sent', 'quotation_sent', 'disqualified', 'on_hold', 'archived'],
+  reviewing:         ['contacted', 'qualified', 'proposal_draft', 'proposal_sent', 'quotation_sent', 'disqualified', 'on_hold', 'archived'],
   contacted:         ['qualified', 'proposal_draft', 'proposal_sent', 'quotation_sent', 'disqualified', 'on_hold', 'archived'],
   qualified:         ['proposal_draft', 'proposal_sent', 'quotation_sent', 'disqualified', 'on_hold', 'archived'],
   disqualified:      [],

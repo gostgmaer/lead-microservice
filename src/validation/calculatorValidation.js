@@ -13,11 +13,24 @@ export const estimateValidation = [
     .isIn(['INR', 'USD', 'EUR', 'GBP'])
     .withMessage('currency must be INR, USD, EUR, or GBP'),
 
-  // projectType
+  // projectType (supports all lead capture categories plus core calculator profiles)
   body('projectType')
     .optional()
-    .isIn(['website', 'webapp', 'ecommerce', 'mobile', 'other'])
-    .withMessage('projectType must be website | webapp | ecommerce | mobile | other'),
+    .isIn([
+      'website',
+      'webapp',
+      'ecommerce',
+      'mobile',
+      'redesign',
+      'maintenance',
+      'consulting',
+      'ai_automation',
+      'ai_agents',
+      'api_integration',
+      'dedicated_development',
+      'other',
+    ])
+    .withMessage('Invalid projectType'),
 
   // complexityLevel
   body('complexityLevel')

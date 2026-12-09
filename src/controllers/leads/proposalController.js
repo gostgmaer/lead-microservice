@@ -2,11 +2,13 @@
  * Proposal Controller
  * Handles: send, resend, revise, accept, decline, history, view tracking, expiring
  */
+import axios from 'axios';
 import * as leadService from '../../services/leadService.js';
 import Lead from '../../models/Lead.js';
 import { catchAsync } from '../../middleware/errorHandler.js';
 import { sendSuccess, sendCreated } from '../../utils/responseHelper.js';
 import { runProposalExpiryCheck } from '../../services/leadSchedulerService.js';
+import logger from '../../utils/logger.js';
 
 // POST /api/leads/:id/proposal
 export const sendProposal = catchAsync(async (req, res) => {
@@ -70,8 +72,21 @@ export const getProposalVersion = catchAsync(async (req, res) => {
 
 // GET /api/leads/proposal/view/:accessKey — public, secure tracking
 export const trackProposalViewByKey = catchAsync(async (req, res) => {
-  const { proposalUrl } = await leadService.trackProposalView(req.params.accessKey);
-  return res.redirect(302, proposalUrl);
+  const { proposalUrl, attachmentName } = await leadService.trackProposalView(req.params.accessKey);
+  try {
+    const upstream = await axios.get(proposalUrl, { responseType: 'stream', timeout: 15000 });
+    const safeName = String(attachmentName || 'proposal.pdf').replace(/[\r\n"\\]/g, '_');
+    res.setHeader('Content-Type', upstream.headers['content-type'] || 'application/pdf');
+    if (upstream.headers['content-length']) {
+      res.setHeader('Content-Length', upstream.headers['content-length']);
+    }
+    res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    upstream.data.pipe(res);
+  } catch (err) {
+    logger.warn('Failed to stream proposal PDF directly, falling back to redirect', { error: err.message });
+    return res.redirect(302, proposalUrl);
+  }
 });
 
 // PATCH /api/leads/proposal/accept/:accessKey — public, client-side acceptance

@@ -2,7 +2,7 @@ import logger from '../utils/logger.js';
 import { AppError, ERROR_MESSAGES } from '../utils/errors.js';
 import { config } from "../config/index.js";
 
-const isDevelopment = config.app.nodeEnv !== "production";
+const isDevelopment = config.app.env !== "production";
 
 /**
  * Generate a unique request ID for error tracking

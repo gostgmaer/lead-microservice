@@ -1,5 +1,7 @@
 import express from 'express';
 import { authenticate, requirePermission } from '../middleware/auth.js';
+import { setTenantFromUser } from '../middleware/tenantMiddleware.js';
+import { config } from '../config/index.js';
 import { validateRequest, sanitizeInput } from '../middleware/validation.js';
 import { leadRateLimit } from '../middleware/leadRateLimit.js';
 import { subscribeValidation, unsubscribeValidation } from '../validation/newsletterValidation.js';
@@ -58,7 +60,13 @@ router.post('/subscribe', subscribeValidation, validateRequest, sanitizeInput, a
       });
     }
 
+    const resolvedTenantId =
+      (req.headers['x-tenant-id'] && String(req.headers['x-tenant-id']).trim()) ||
+      config.tenant.defaultTenantId ||
+      'easydev';
+
     const subscriber = new Newsletter({
+      tenantId: resolvedTenantId,
       email: email.toLowerCase(),
       name,
       preferences,
@@ -178,19 +186,21 @@ router.post('/unsubscribe', unsubscribeValidation, validateRequest, async (req, 
   }
 });
 
-router.get('/subscribers', authenticate, requirePermission('newsletter:read'), async (req, res, next) => {
+router.get('/subscribers', authenticate, setTenantFromUser, requirePermission('newsletter:read'), async (req, res, next) => {
   try {
     const { page, limit, skip } = getPaginationParams(req);
     const { isActive, isConfirmed, tag, search } = req.query;
 
-    let filter = {};
+    const filter = { isDeleted: { $ne: true } };
+    if (req.tenantId) filter.tenantId = req.tenantId;
     if (isActive !== undefined) filter.isActive = isActive === 'true';
     if (isConfirmed !== undefined) filter.isConfirmed = isConfirmed === 'true';
     if (tag) filter.tags = tag;
     if (search) {
+      const safeSearch = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       filter.$or = [
-        { email: { $regex: search, $options: 'i' } },
-        { name: { $regex: search, $options: 'i' } }
+        { email: { $regex: safeSearch, $options: 'i' } },
+        { name: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
@@ -247,9 +257,11 @@ router.get('/stats', authenticate, requirePermission('newsletter:read'), async (
   }
 });
 
-router.get('/subscriber/:id', authenticate, requirePermission('newsletter:read'), async (req, res, next) => {
+router.get('/subscriber/:id', authenticate, setTenantFromUser, requirePermission('newsletter:read'), async (req, res, next) => {
   try {
-    const subscriber = await Newsletter.findById(req.params.id)
+    const filter = { _id: req.params.id, isDeleted: { $ne: true } };
+    if (req.tenantId) filter.tenantId = req.tenantId;
+    const subscriber = await Newsletter.findOne(filter)
       .select('-confirmationToken');
 
     if (!subscriber) {
@@ -266,7 +278,7 @@ router.get('/subscriber/:id', authenticate, requirePermission('newsletter:read')
   }
 });
 
-router.patch('/subscriber/:id/tags', authenticate, requirePermission('newsletter:update'), async (req, res, next) => {
+router.patch('/subscriber/:id/tags', authenticate, setTenantFromUser, requirePermission('newsletter:update'), async (req, res, next) => {
   try {
     const { tags } = req.body;
 
@@ -274,8 +286,11 @@ router.patch('/subscriber/:id/tags', authenticate, requirePermission('newsletter
       throw new BadRequestError('Tags must be an array');
     }
 
-    const subscriber = await Newsletter.findByIdAndUpdate(
-      req.params.id,
+    const filter = { _id: req.params.id, isDeleted: { $ne: true } };
+    if (req.tenantId) filter.tenantId = req.tenantId;
+
+    const subscriber = await Newsletter.findOneAndUpdate(
+      filter,
       { tags: tags.map(t => t.toLowerCase().trim()) },
       { new: true }
     );
@@ -338,10 +353,12 @@ router.post('/track/click', async (req, res, next) => {
   }
 });
 
-router.delete('/subscriber/:id', authenticate, requirePermission('newsletter:manage'), async (req, res, next) => {
+router.delete('/subscriber/:id', authenticate, setTenantFromUser, requirePermission('newsletter:manage'), async (req, res, next) => {
   try {
+    const filter = { _id: req.params.id, isDeleted: { $ne: true } };
+    if (req.tenantId) filter.tenantId = req.tenantId;
     const subscriber = await Newsletter.findOneAndUpdate(
-      { _id: req.params.id, isDeleted: { $ne: true } },
+      filter,
       { $set: { isDeleted: true, isActive: false, deletedAt: new Date(), deletedBy: req.user?.id } },
       { new: true }
     );

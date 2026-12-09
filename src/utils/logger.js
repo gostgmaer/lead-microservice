@@ -3,7 +3,7 @@ import winston from 'winston';
 import pkg from 'dotenv';
 import { config } from "../config/index.js";
 
-const NODE_ENV = config.app.nodeEnv || "development";
+const NODE_ENV = config.app.env || "development";
 
 // Enable logging if the environment variable is omitted or set to
 // 'true'.  Setting it explicitly to 'false' will disable all transports

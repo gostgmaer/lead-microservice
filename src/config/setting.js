@@ -88,7 +88,7 @@ const config = {
 	cors: { origins: (process.env.ALLOWED_ORIGINS || "http://localhost:3000").split(",") },
 	tenant: {
 		enabled: process.env.TENANCY_ENABLED === "true",
-		defaultTenantId: process.env.DEFAULT_TENANT_ID ? process.env.DEFAULT_TENANT_ID.trim() : null,
+		defaultTenantId: (process.env.DEFAULT_TENANT_ID || process.env.TENANT || "easydev").trim(),
 	},
 	redis: { enabled: process.env.REDIS_ENABLED === "true", url: process.env.REDIS_URL || null },
 	// Service-to-service calls (e.g. IAM's user-archive cascade) — never a

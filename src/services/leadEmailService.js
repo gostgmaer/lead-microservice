@@ -203,19 +203,35 @@ export function sendFollowUpReminder(agentEmail, lead, agent, { followUpDate, da
 // ─── Proposal Lifecycle ───────────────────────────────────────────────────────
 
 export function sendProposalEmail(lead, { proposalNumber, proposalUrl, pdfUrl, quotedAmount, quotedCurrency, validUntil, message, attachmentName }) {
+  const senders = config.email.senders || {};
+  const contactEmail = PUBLIC_CONTACT || senders.contact?.from || '';
+  const formattedValidUntil = validUntil
+    ? (() => {
+        const d = new Date(validUntil);
+        return Number.isNaN(d.getTime())
+          ? String(validUntil)
+          : d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+      })()
+    : 'N/A';
   return _dispatch(lead.email, PROJECT_PROPOSAL_EMAIL, {
     clientName: `${lead.firstName} ${lead.lastName}`,
     projectName: lead.subject, proposalUrl, pdfUrl, proposalNumber,
     issueDate: new Date().toLocaleDateString(),
-    validUntil, quotedAmount, quotedCurrency: quotedCurrency || lead.quotedCurrency || 'USD', message, attachmentName,
+    validUntil: formattedValidUntil,
+    companyName: APP_NAME,
+    ...(contactEmail ? { contactEmail } : {}),
+    quotedAmount, quotedCurrency: quotedCurrency || lead.quotedCurrency || 'USD', message, attachmentName,
   }, lead.tenantId);
 }
 
 export function sendProposalAccepted(lead, agentName) {
   return _dispatch(lead.email, LEAD_PROPOSAL_ACCEPTED, {
     firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
-    projectName: lead.subject, quotedAmount: lead.quotedAmount,
-    quotedCurrency: lead.quotedCurrency, agentName,
+    projectName: lead.subject || 'Your Project',
+    quotedAmount: lead.quotedAmount ?? 0,
+    quotedCurrency: lead.quotedCurrency || 'USD',
+    agentName: agentName || `${APP_NAME} Team`,
+    companyName: APP_NAME,
   }, lead.tenantId);
 }
 
@@ -224,14 +240,17 @@ export function sendAdminProposalAccepted(lead, reviewUrl) {
     leadNumber: lead.leadNumberFormatted,
     firstName: lead.firstName, lastName: lead.lastName,
     email: lead.email, company: lead.company,
-    projectName: lead.subject, quotedAmount: lead.quotedAmount, reviewUrl,
+    projectName: lead.subject || 'Your Project', quotedAmount: lead.quotedAmount ?? 0, reviewUrl,
   }, lead.tenantId);
 }
 
 export function sendProposalDeclinedAck(lead, agentName) {
   return _dispatch(lead.email, LEAD_PROPOSAL_DECLINED_ACK, {
     firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
-    projectName: lead.subject, agentName, supportEmail: ADMIN,
+    projectName: lead.subject || 'Your Project',
+    agentName: agentName || `${APP_NAME} Team`,
+    supportEmail: PUBLIC_CONTACT || ADMIN,
+    companyName: APP_NAME,
   }, lead.tenantId);
 }
 
