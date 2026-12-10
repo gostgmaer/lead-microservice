@@ -539,7 +539,7 @@ export async function updateQualification(leadId, tenantId, payload, by) {
 
 // ─── Proposal Operations ──────────────────────────────────────────────────────
 
-const PROPOSAL_ALLOWED_STATUSES = ['new', 'reviewing', 'qualified', 'contacted', 'proposal_draft', 'negotiation', 'quotation_sent'];
+const PROPOSAL_ALLOWED_STATUSES = ['new', 'reviewing', 'qualified', 'contacted', 'proposal_draft', 'negotiation', 'quotation_sent', 'invoice_sent'];
 
 export async function sendProposal(leadId, tenantId, proposalData, sentBy, agentName = '', req = null) {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
@@ -630,7 +630,7 @@ export async function resendProposal(leadId, tenantId, messageOverride, sentBy, 
 export async function reviseProposal(leadId, tenantId, data, revisedBy, agentName = '', req = null) {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
   if (!lead) throw AppError.notFound('Lead not found');
-  const REVISE_ALLOWED = ['proposal_declined', 'proposal_expired', 'proposal_sent', 'proposal_viewed', 'quotation_sent', 'negotiation'];
+  const REVISE_ALLOWED = ['proposal_declined', 'proposal_expired', 'proposal_sent', 'proposal_viewed', 'quotation_sent', 'invoice_sent', 'negotiation'];
   if (!REVISE_ALLOWED.includes(lead.status))
     throw AppError.unprocessable(`Cannot revise proposal from status: ${lead.status}`);
 
@@ -698,7 +698,7 @@ export async function reviseProposal(leadId, tenantId, data, revisedBy, agentNam
 export async function acceptProposal(leadId, tenantId, { note } = {}, acceptedBy, agentName = '') {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
   if (!lead) throw AppError.notFound('Lead not found');
-  const ACCEPT_ALLOWED = ['proposal_sent', 'proposal_viewed', 'negotiation'];
+  const ACCEPT_ALLOWED = ['proposal_sent', 'proposal_viewed', 'quotation_sent', 'invoice_sent', 'negotiation'];
   if (!ACCEPT_ALLOWED.includes(lead.status))
     throw AppError.unprocessable(`Cannot accept proposal from status: ${lead.status}`);
   await updateLeadStatus(lead, 'proposal_accepted', note, acceptedBy, agentName);
@@ -708,7 +708,7 @@ export async function acceptProposal(leadId, tenantId, { note } = {}, acceptedBy
 export async function declineProposal(leadId, tenantId, { declinedReason, note } = {}, declinedBy, agentName = '') {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
   if (!lead) throw AppError.notFound('Lead not found');
-  const DECLINE_ALLOWED = ['proposal_sent', 'proposal_viewed', 'negotiation'];
+  const DECLINE_ALLOWED = ['proposal_sent', 'proposal_viewed', 'quotation_sent', 'invoice_sent', 'negotiation'];
   if (!DECLINE_ALLOWED.includes(lead.status))
     throw AppError.unprocessable(`Cannot decline proposal from status: ${lead.status}`);
   lead.proposalDeclinedReason = declinedReason;

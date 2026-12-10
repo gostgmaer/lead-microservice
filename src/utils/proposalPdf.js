@@ -455,10 +455,10 @@ function normalizeProposalData(raw = {}) {
 		raw.proposalId ||
 		`${DOC_PREFIX[documentType]}-${Date.now().toString().slice(-6)}`;
 
-	// Payment milestone split normalized cleanly
+	// Payment milestone split normalized cleanly (aligned with ProposalModal 40/30/30 defaults)
 	const payment = {
-		advancePct: num(raw.payment?.advancePct, 30),
-		designPct: num(raw.payment?.designPct, 40),
+		advancePct: num(raw.payment?.advancePct, 40),
+		designPct: num(raw.payment?.designPct, 30),
 		launchPct: num(raw.payment?.launchPct, 30),
 	};
 
@@ -628,9 +628,10 @@ function createRenderer(doc, ctx) {
 		doc.moveDown(0.5);
 	};
 	const totalBox = (label, value, color = ACCENT, subText = "") => {
-		ensure(subText ? 66 : 54);
+		const subH = subText ? doc.font(FONT).fontSize(8.5).heightOfString(subText, { width: cw - 32 }) : 0;
+		const boxH = subText ? Math.max(56, 36 + subH + 10) : 44;
+		ensure(boxH + 12);
 		const y = doc.y + 2;
-		const boxH = subText ? 56 : 44;
 		doc.roundedRect(left, y, cw, boxH, 8).fill(color);
 		doc.fillColor("#dbeafe").font(FONT).fontSize(9.5).text(label.toUpperCase(), left + 16, y + 12);
 		doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(18).text(m(value), left, y + 11, { width: cw - 16, align: "right" });
@@ -678,18 +679,34 @@ function renderSignatureCertificate(doc, r, d, ctx) {
 	const cert = d.signatureCertificate;
 	if (!cert) return;
 	const { left, cw, FONT, FONT_BOLD } = ctx;
-	r.ensure(110);
+	const textW = cw - 28;
+	const signerLine = `Signed By: ${cert.signerName || d.clientName}`;
+	const metaLine = `Executed At (UTC): ${cert.signedAt ? new Date(cert.signedAt).toISOString() : "—"}   ·   IP Address: ${cert.signerIp || "—"}`;
+	const consentLine = `Electronic Consent Recorded: Yes ("I accept the terms and conditions electronically")`;
+	const hashLine = cert.documentSha256 ? `Document SHA-256: ${cert.documentSha256}` : "";
+
+	const signerH = doc.font(FONT).fontSize(9).heightOfString(signerLine, { width: textW });
+	const metaH = doc.font(FONT).fontSize(9).heightOfString(metaLine, { width: textW });
+	const consentH = doc.font(FONT).fontSize(9).heightOfString(consentLine, { width: textW });
+	const hashH = hashLine ? doc.font(FONT).fontSize(8).heightOfString(hashLine, { width: textW }) + 4 : 0;
+	const boxH = Math.max(92, 34 + signerH + 3 + metaH + 3 + consentH + hashH + 12);
+
+	r.ensure(boxH + 16);
 	const y = doc.y + 8;
-	doc.roundedRect(left, y, cw, 92, 8).fillAndStroke(GREEN_SOFT, "#a7f3d0");
-	doc.fillColor(GREEN).font(FONT_BOLD).fontSize(10.5).text("ELECTRONIC SIGNATURE AUDIT CERTIFICATE (ESIGN / UETA)", left + 14, y + 12);
-	doc.fillColor(INK).font(FONT).fontSize(9);
-	doc.text(`Signed By: ${cert.signerName || d.clientName}`, left + 14, y + 32, { width: cw - 28 });
-	doc.text(`Executed At (UTC): ${cert.signedAt ? new Date(cert.signedAt).toISOString() : "—"}   ·   IP Address: ${cert.signerIp || "—"}`, left + 14, y + 46, { width: cw - 28 });
-	doc.text(`Electronic Consent Recorded: Yes ("I accept the terms and conditions electronically")`, left + 14, y + 60, { width: cw - 28 });
-	if (cert.documentSha256) {
-		doc.font(FONT).fontSize(8).fillColor(MUTED).text(`Document SHA-256: ${cert.documentSha256}`, left + 14, y + 74, { width: cw - 28 });
+	doc.roundedRect(left, y, cw, boxH, 8).fillAndStroke(GREEN_SOFT, "#a7f3d0");
+	let cy = y + 12;
+	doc.fillColor(GREEN).font(FONT_BOLD).fontSize(10.5).text("ELECTRONIC SIGNATURE AUDIT CERTIFICATE (ESIGN / UETA)", left + 14, cy, { width: textW });
+	cy += 20;
+	doc.fillColor(INK).font(FONT).fontSize(9).text(signerLine, left + 14, cy, { width: textW });
+	cy += signerH + 3;
+	doc.text(metaLine, left + 14, cy, { width: textW });
+	cy += metaH + 3;
+	doc.text(consentLine, left + 14, cy, { width: textW });
+	cy += consentH + 4;
+	if (hashLine) {
+		doc.font(FONT).fontSize(8).fillColor(MUTED).text(hashLine, left + 14, cy, { width: textW });
 	}
-	doc.y = y + 104;
+	doc.y = y + boxH + 12;
 }
 
 // Shared contract-terms section
@@ -823,7 +840,7 @@ function renderProposal(doc, r, d, ctx) {
 			{ totalRow: ["Total Setup Cost", m(d.launchTotal)] },
 		);
 	} else {
-		r.para("No separate setup charge included ($0).");
+		r.para(`No separate setup charge included (${m(0)}).`);
 	}
 
 	r.sectionTitle(5, "Managed Hosting & Maintenance");
@@ -1024,12 +1041,17 @@ function renderContract(doc, r, d, ctx) {
 			["Launch & Infrastructure Setup", d.money(d.launchTotal)],
 			[`Managed Hosting & Maintenance (${d.termMonths} mos × ${d.money(d.monthlyTotal)})`, d.money(d.monthlyPlanTotal)],
 		],
-		{ totalRow: [`${d.termYears}-Year Total Commitment (Excl. GST)`, d.money(d.proposalSubtotal)] },
+		{ totalRow: [`${d.termYears}-Year Total Commitment (${d.gstRate > 0 ? "Excl. GST" : "Excl. Applicable Taxes"})`, d.money(d.proposalSubtotal)] },
 	);
 
 	renderContractTerms(doc, r, d, ctx, "3");
 
-	r.sectionTitle(null, "4. Execution & Signatures");
+	if (d.notes) {
+		r.sectionTitle(null, "4. Additional Notes & Special Terms");
+		r.para(d.notes);
+	}
+
+	r.sectionTitle(null, d.notes ? "5. Execution & Signatures" : "4. Execution & Signatures");
 	r.para("IN WITNESS WHEREOF, the parties execute this Agreement as of the Effective Date written above.");
 	doc.moveDown(0.4);
 	const block = (heading, lines) => {
