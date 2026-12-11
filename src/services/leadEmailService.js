@@ -24,7 +24,8 @@ const ADMIN = config.email.adminEmail;
 // Optional address shown to customers in the acknowledgement email. Unset = the line is omitted.
 const PUBLIC_CONTACT = (process.env.PUBLIC_CONTACT_EMAIL || '').trim();
 const DASH  = config.dashboard.url;
-const APP_NAME = config.app.name || 'EasyDev';
+const BRAND_NAME = (process.env.AGENCY_NAME || process.env.BRAND_NAME || 'EasyDev').trim();
+const APP_NAME = BRAND_NAME;
 
 // tenantId comes from the lead itself (guaranteed present now that
 // TENANCY_ENABLED is on) rather than a static default — every caller below
@@ -202,7 +203,7 @@ export function sendFollowUpReminder(agentEmail, lead, agent, { followUpDate, da
 
 // ─── Proposal Lifecycle ───────────────────────────────────────────────────────
 
-export function sendProposalEmail(lead, { proposalNumber, proposalUrl, pdfUrl, quotedAmount, quotedCurrency, validUntil, message, attachmentName }) {
+export function sendProposalEmail(lead, { documentType = 'proposal', proposalNumber, proposalUrl, pdfUrl, quotedAmount, quotedCurrency, validUntil, message, attachmentName }) {
   const senders = config.email.senders || {};
   const contactEmail = PUBLIC_CONTACT || senders.contact?.from || '';
   const formattedValidUntil = validUntil
@@ -214,6 +215,7 @@ export function sendProposalEmail(lead, { proposalNumber, proposalUrl, pdfUrl, q
       })()
     : 'N/A';
   return _dispatch(lead.email, PROJECT_PROPOSAL_EMAIL, {
+    documentType,
     clientName: `${lead.firstName} ${lead.lastName}`,
     projectName: lead.subject, proposalUrl, pdfUrl, proposalNumber,
     issueDate: new Date().toLocaleDateString(),

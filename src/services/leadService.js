@@ -35,18 +35,31 @@ function _resolveInternalFileUrl(fileUrl) {
   if (!fileUrl) return fileUrl;
   const serviceUrl = config.fileUpload?.serviceUrl;
   if (serviceUrl && typeof fileUrl === 'string') {
-    const match = fileUrl.match(/https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(\/api\/files\/.+)$/i);
+    const cleanBase = String(serviceUrl).replace(/\/+$/, '');
+    if (fileUrl.startsWith('/api/files/')) {
+      return `${cleanBase}${fileUrl}`;
+    }
+    const match = fileUrl.match(/https?:\/\/(?:localhost|127\.0\.0\.1|[^/]+)(?::\d+)?(\/api\/files\/.+)$/i);
     if (match) {
-      return `${String(serviceUrl).replace(/\/+$/, '')}${match[1]}`;
+      return `${cleanBase}${match[1]}`;
     }
   }
   return fileUrl;
 }
 
+function _ensurePublicUrl(fileUrl) {
+  if (!fileUrl || typeof fileUrl !== 'string') return fileUrl;
+  if (/^https?:\/\//i.test(fileUrl)) return fileUrl;
+  const publicBase = (process.env.GATEWAY_URL || process.env.API_PUBLIC_URL || DASH || 'http://localhost:8000').replace(/\/+$/, '');
+  return fileUrl.startsWith('/') ? `${publicBase}${fileUrl}` : `${publicBase}/${fileUrl}`;
+}
+
 /** Helper to generate and store PDF on the backend */
 async function _generateAndStoreProposalPdf(proposalData, leadNumber, req) {
-  const buffer = await buildProposalPdfBuffer(proposalData);
-  const docType = proposalData.documentType || proposalData.breakdown?.documentType || 'proposal';
+  const breakdown = proposalData?.breakdown && typeof proposalData.breakdown === 'object' ? proposalData.breakdown : {};
+  const merged = { ...breakdown, ...proposalData };
+  const buffer = await buildProposalPdfBuffer(merged);
+  const docType = merged.documentType || 'proposal';
   const fileName = `${docType}-${leadNumber}-${Date.now()}.pdf`;
   return await uploadFile(buffer, fileName, 'application/pdf', req);
 }
@@ -589,9 +602,10 @@ export async function sendProposal(leadId, tenantId, proposalData, sentBy, agent
   await updateLeadStatus(lead, nextStatus, null, sentBy, agentName);
 
   leadEmail.sendProposalEmail(lead, {
+    documentType: docType,
     proposalNumber,
     proposalUrl: `${config.dashboard.url}/proposal/view/${accessKey}`,
-    pdfUrl: proposalUrl,
+    pdfUrl: _ensurePublicUrl(proposalUrl),
     quotedAmount: proposalData.quotedAmount,
     quotedCurrency: proposalData.quotedCurrency || 'USD',
     validUntil: proposalData.validUntil,
@@ -615,9 +629,10 @@ export async function resendProposal(leadId, tenantId, messageOverride, sentBy, 
   await lead.save();
   const trackingUrl = `${config.dashboard.url}/proposal/view/${activeEntry.accessKey}`;
   leadEmail.sendProposalEmail(lead, {
+    documentType: activeEntry.documentType || activeEntry.breakdown?.documentType || 'proposal',
     proposalNumber: activeEntry.proposalNumber,
     proposalUrl: trackingUrl,
-    pdfUrl: activeEntry.proposalUrl,
+    pdfUrl: _ensurePublicUrl(activeEntry.proposalUrl),
     quotedAmount: activeEntry.quotedAmount,
     quotedCurrency: activeEntry.quotedCurrency || 'USD',
     validUntil: activeEntry.validUntil,
@@ -683,9 +698,10 @@ export async function reviseProposal(leadId, tenantId, data, revisedBy, agentNam
 
   await lead.save();
   leadEmail.sendProposalEmail(lead, {
+    documentType: docType,
     proposalNumber,
     proposalUrl: `${config.dashboard.url}/proposal/view/${accessKey}`,
-    pdfUrl: proposalUrl,
+    pdfUrl: _ensurePublicUrl(proposalUrl),
     quotedAmount: data.quotedAmount,
     quotedCurrency: data.quotedCurrency || 'USD',
     validUntil: data.validUntil,
@@ -940,10 +956,12 @@ export async function sendInvoice(leadId, tenantId, invoiceData, sentBy, agentNa
     await lead.save();
   }
 
+  const publicInvoiceUrl = _ensurePublicUrl(invoiceUrl);
   leadEmail.sendProposalEmail(lead, {
+    documentType: 'invoice',
     proposalNumber: invoiceNumber,
-    proposalUrl: invoiceUrl,
-    pdfUrl: invoiceUrl,
+    proposalUrl: publicInvoiceUrl,
+    pdfUrl: publicInvoiceUrl,
     quotedAmount: invoiceData.quotedAmount,
     quotedCurrency: invoiceData.quotedCurrency || lead.quotedCurrency || 'USD',
     validUntil: invoiceData.validUntil,
@@ -951,7 +969,7 @@ export async function sendInvoice(leadId, tenantId, invoiceData, sentBy, agentNa
     attachmentName: invoiceData.attachmentName,
   });
 
-  return { lead, version, invoiceNumber, invoiceUrl };
+  return { lead, version, invoiceNumber, invoiceUrl: publicInvoiceUrl };
 }
 
 export async function trackProposalView(accessKey) {
@@ -979,12 +997,37 @@ export async function trackProposalView(accessKey) {
 
 // ─── Contract Operations ──────────────────────────────────────────────────────
 
-export async function sendContract(leadId, tenantId, { contractUrl, message, attachmentName } = {}, sentBy, agentName = '') {
+export async function sendContract(leadId, tenantId, { contractUrl, message, attachmentName, ...rest } = {}, sentBy, agentName = '', req = null) {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
   if (!lead) throw AppError.notFound('Lead not found');
   if (lead.status !== 'proposal_accepted')
     throw AppError.unprocessable(`Cannot send contract from status: ${lead.status}`);
-  lead.contractUrl = contractUrl;
+  let finalContractUrl = contractUrl;
+  if (!finalContractUrl) {
+    const activeProposal = lead.proposals?.[Math.max(0, (lead.activeProposalVersion || 1) - 1)] || {};
+    const contractNum = _formatDocNumber('contract', lead.leadNumber, 1);
+    finalContractUrl = await _generateAndStoreProposalPdf(
+      {
+        ...(activeProposal.breakdown || {}),
+        ...rest,
+        documentType: 'contract',
+        documentNumber: contractNum,
+        client: {
+          firstName: lead.firstName,
+          lastName: lead.lastName,
+          email: lead.email,
+          company: lead.company,
+          phone: lead.phone,
+        },
+        projectName: activeProposal.breakdown?.projectName || lead.projectName || lead.subject,
+        quotedAmount: activeProposal.quotedAmount ?? lead.quotedAmount,
+        quotedCurrency: activeProposal.quotedCurrency || lead.quotedCurrency || 'USD',
+      },
+      lead.leadNumber,
+      req,
+    );
+  }
+  lead.contractUrl = _ensurePublicUrl(finalContractUrl);
   lead.contractSentBy = sentBy;
   await updateLeadStatus(lead, 'contract_sent', message, sentBy, agentName);
   return lead;

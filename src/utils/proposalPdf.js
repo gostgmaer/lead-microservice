@@ -22,10 +22,16 @@ const SOFT = "#eef2ff";
 const LINE = "#e5e7eb";
 const GREEN = "#047857";
 const GREEN_SOFT = "#ecfdf5";
+const AMBER = "#b45309";
+const AMBER_SOFT = "#fef3c7";
+const ROSE = "#be123c";
+const ROSE_SOFT = "#ffe4e6";
+const GOLD = "#d97706";
 
 // ─── Unicode font resolution (enables native ₹ and international symbols) ───
 const FONT_CANDIDATES = [
 	process.env.PROPOSAL_PDF_FONT || "",
+	"/usr/share/fonts/dejavu/DejaVuSans.ttf",
 	"/usr/share/fonts/ttf-dejavu/DejaVuSans.ttf",
 	"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 	"C:/Windows/Fonts/arial.ttf",
@@ -33,6 +39,7 @@ const FONT_CANDIDATES = [
 
 const BOLD_FONT_CANDIDATES = [
 	process.env.PROPOSAL_PDF_FONT_BOLD || "",
+	"/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
 	"/usr/share/fonts/ttf-dejavu/DejaVuSans-Bold.ttf",
 	"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 	"C:/Windows/Fonts/arialbd.ttf",
@@ -54,7 +61,7 @@ const DOC_PREFIX = { proposal: "P", quotation: "Q", invoice: "INV", contract: "S
 
 // ─── Agency Defaults (override cleanly via env vars) ──────────────────────────
 const DEFAULT_AGENCY = {
-	name: process.env.AGENCY_NAME || process.env.APP_NAME || "EasyDev",
+	name: process.env.AGENCY_NAME || process.env.BRAND_NAME || "EasyDev",
 	founder: process.env.AGENCY_FOUNDER || "Kishor Sarkar",
 	title: process.env.AGENCY_TITLE || "Founder",
 	email: process.env.AGENCY_EMAIL || process.env.PUBLIC_CONTACT_EMAIL || "contact@easydev.in",
@@ -332,11 +339,28 @@ function amountInWords(amount, currency = "INR") {
 }
 
 /**
+ * Compute currency amounts for each payment milestone so percentages always sum
+ * cleanly to the target total without rounding drift.
+ */
+function computeMilestones(total, payment) {
+	const safeTotal = Math.max(0, Math.round(num(total, 0)));
+	const advPct = num(payment?.advancePct, 40);
+	const desPct = num(payment?.designPct, 30);
+	const launchPct = num(payment?.launchPct, 30);
+	const advanceAmount = Math.round((safeTotal * advPct) / 100);
+	const designAmount = Math.round((safeTotal * desPct) / 100);
+	const launchAmount = Math.max(0, safeTotal - advanceAmount - designAmount);
+	return { advanceAmount, designAmount, launchAmount, advPct, desPct, launchPct };
+}
+
+/**
  * Build the complete normalized data model across all four document types.
  */
-function normalizeProposalData(raw = {}) {
+function normalizeProposalData(rawInput = {}) {
+	const breakdown = rawInput?.breakdown && typeof rawInput.breakdown === "object" ? rawInput.breakdown : {};
+	const raw = { ...breakdown, ...rawInput };
 	const documentType = DOC_TYPES.has(raw.documentType) ? raw.documentType : "proposal";
-	const currency = String(raw.currency || "INR").toUpperCase();
+	const currency = String(raw.currency || raw.quotedCurrency || "INR").toUpperCase();
 	const P = currencyPrefix(currency);
 	const m = (amount) => {
 		if (typeof amount === "string") return amount;
@@ -347,7 +371,7 @@ function normalizeProposalData(raw = {}) {
 
 	const profile = getProjectProfile(raw.projectType);
 	const agency = { ...DEFAULT_AGENCY, ...(raw.agency || {}) };
-	const client = raw.client || {};
+	const client = { ...(breakdown.client || {}), ...(raw.client || {}) };
 	const clientName =
 		raw.clientName ||
 		[client.firstName, client.lastName].filter(Boolean).join(" ").trim() ||
@@ -355,16 +379,30 @@ function normalizeProposalData(raw = {}) {
 		"Valued Client";
 	const company = raw.company || client.company || clientName;
 
+	// Support flat `raw.items` arrays as well as nested `raw.development.items`
+	const rawItems = Array.isArray(raw.items) ? raw.items : [];
+	const flatDevItems = rawItems.filter((i) => !["launch", "monthly", "hosting", "maintenance"].includes(String(i.category || "").toLowerCase()));
+	const flatLaunchItems = rawItems.filter((i) => String(i.category || "").toLowerCase() === "launch");
+	const flatMonthlyItems = rawItems.filter((i) => ["monthly", "hosting", "maintenance"].includes(String(i.category || "").toLowerCase()));
+
 	// ── Development line items ────────────────────────────────────────────────
-	let devItems = Array.isArray(raw.development?.items) && raw.development.items.length
-		? raw.development.items.map((i) => ({
-				component: i.component || i.item || "Item",
-				description: i.description || "",
+	const mergedDev = { ...(breakdown.development || {}), ...(raw.development || {}) };
+	let devItems = Array.isArray(mergedDev.items) && mergedDev.items.length
+		? mergedDev.items.map((i) => ({
+				component: i.component || i.item || i.name || "Item",
+				description: i.description || i.note || "",
 				qty: num(i.qty, 1),
-				amount: num(i.amount ?? i.unitPrice, 0),
+				amount: num(i.amount ?? i.unitPrice ?? i.price, 0),
 		  }))
-		: null;
-	const explicitDevTotal = raw.development?.total ?? raw.quotedAmount ?? null;
+		: flatDevItems.length
+			? flatDevItems.map((i) => ({
+					component: i.component || i.item || i.name || "Item",
+					description: i.description || i.note || "",
+					qty: num(i.qty, 1),
+					amount: num(i.amount ?? i.unitPrice ?? i.price, 0),
+			  }))
+			: null;
+	const explicitDevTotal = mergedDev.total ?? raw.developmentTotal ?? raw.quotedAmount ?? null;
 	if (!devItems) {
 		if (explicitDevTotal != null && num(explicitDevTotal) > 0) {
 			const target = num(explicitDevTotal);
@@ -380,38 +418,61 @@ function normalizeProposalData(raw = {}) {
 			devItems = DEFAULT_DEV_ITEMS.map((i) => ({ ...i, qty: 1 }));
 		}
 	}
-	const developmentTotal = devItems.reduce((s, i) => s + num(i.amount), 0);
+	const developmentTotal = devItems.reduce((s, i) => s + num(i.qty, 1) * num(i.amount), 0);
 
 	// ── Launch cost ───────────────────────────────────────────────────────────
+	const mergedLaunch = { ...(breakdown.launch || {}), ...(raw.launch || {}) };
 	let launchItems;
-	if (Array.isArray(raw.launch?.items) && raw.launch.items.length) {
-		launchItems = raw.launch.items.map((i) => ({ ...i }));
-	} else if (raw.launch?.total != null && num(raw.launch.total) > 0) {
-		launchItems = [{ item: "Launch, Provisioning & SSL Cutover", amount: num(raw.launch.total) }];
-	} else if (raw.launch?.total === 0) {
+	if (Array.isArray(mergedLaunch.items) && mergedLaunch.items.length) {
+		launchItems = mergedLaunch.items.map((i) => ({
+			item: i.item || i.name || i.component || "Launch Setup",
+			amount: num(i.amount ?? i.price, 0),
+		}));
+	} else if (flatLaunchItems.length) {
+		launchItems = flatLaunchItems.map((i) => ({
+			item: i.name || i.item || i.component || "Launch & Provisioning",
+			amount: num(i.amount ?? i.price, 0),
+		}));
+	} else if ((mergedLaunch.total ?? raw.launchTotal) != null && num(mergedLaunch.total ?? raw.launchTotal) > 0) {
+		launchItems = [{ item: "Launch, Provisioning & SSL Cutover", amount: num(mergedLaunch.total ?? raw.launchTotal) }];
+	} else if (mergedLaunch.total === 0 || raw.launchTotal === 0) {
 		launchItems = [];
 	} else {
 		launchItems = DEFAULT_LAUNCH_ITEMS.map((i) => ({ ...i }));
 	}
 	const launchTotal =
-		raw.launch?.total != null
-			? num(raw.launch.total)
+		(mergedLaunch.total ?? raw.launchTotal) != null
+			? num(mergedLaunch.total ?? raw.launchTotal)
 			: launchItems.reduce((s, i) => s + (typeof i.amount === "number" ? i.amount : 0), 0);
 
 	// ── Hosting & maintenance ─────────────────────────────────────────────────
-	const hostingMonthly = num(raw.hosting?.monthly, 1000);
-	const hostingYearly = num(raw.hosting?.yearly, hostingMonthly * 12);
-	const maintenanceRatePct = num(raw.maintenance?.ratePct, 10);
-	const maintenanceAnnual = num(raw.maintenance?.annual, Math.round((developmentTotal * maintenanceRatePct) / 100));
+	const mergedHosting = { ...(breakdown.hosting || {}), ...(raw.hosting || {}) };
+	const mergedMaint = { ...(breakdown.maintenance || {}), ...(raw.maintenance || {}) };
+	const explicitFlatMonthly = flatMonthlyItems.length
+		? flatMonthlyItems.reduce((s, i) => s + num(i.amount ?? i.price, 0), 0)
+		: raw.monthlyTotal != null
+			? num(raw.monthlyTotal)
+			: null;
+	const hostingMonthly = num(
+		mergedHosting.monthly ?? raw.hostingMonthly ?? (explicitFlatMonthly != null ? explicitFlatMonthly : undefined),
+		1000,
+	);
+	const hostingYearly = num(mergedHosting.yearly, hostingMonthly * 12);
+	const maintenanceRatePct = explicitFlatMonthly != null && mergedMaint.ratePct == null ? 0 : num(mergedMaint.ratePct, 10);
+	const maintenanceAnnual = num(mergedMaint.annual, Math.round((developmentTotal * maintenanceRatePct) / 100));
 	const maintenanceMonthlyEq = Math.round(maintenanceAnnual / 12);
-	const maintenanceRoundedMonthly = num(raw.maintenance?.roundedMonthly, roundUpTo(maintenanceMonthlyEq, 100));
-	const monthlyTotal = hostingMonthly + maintenanceRoundedMonthly;
+	const maintenanceRoundedMonthly =
+		maintenanceRatePct === 0
+			? 0
+			: num(mergedMaint.roundedMonthly, roundUpTo(maintenanceMonthlyEq, 100));
+	const monthlyTotal = explicitFlatMonthly != null && raw.hosting?.monthly == null && raw.maintenance?.ratePct == null
+		? explicitFlatMonthly
+		: hostingMonthly + maintenanceRoundedMonthly;
 	const termYears = num(raw.termYears, 3);
 	const termMonths = termYears * 12;
 	const monthlyPlanTotal = monthlyTotal * termMonths;
-	const proposalSubtotal = developmentTotal + launchTotal + monthlyPlanTotal;
 
-	// ── Commercial line items + tax (quotation / invoice) ─────────────────────
+	// ── Commercial line items + discount + tax/GST ────────────────────────────
 	const lineItems = [
 		...devItems.map((i) => ({
 			item: i.component,
@@ -431,16 +492,18 @@ function normalizeProposalData(raw = {}) {
 		});
 	}
 	const oneTimeSubtotal = lineItems.reduce((s, i) => s + i.total, 0);
-	const discount = num(raw.discount, 0);
+	const discount = num(raw.discount ?? raw.discountAmount, 0);
 	const taxable = Math.max(0, oneTimeSubtotal - discount);
-	const gstRate = raw.gstRate != null ? Math.max(0, num(raw.gstRate, 0)) : 0;
+	const gstRate = (raw.gstRate ?? raw.taxRate) != null ? Math.max(0, num(raw.gstRate ?? raw.taxRate, 0)) : 0;
 	const gstAmount = Math.round((taxable * gstRate) / 100);
 	const grandTotal = taxable + gstAmount;
+	const proposalSubtotal = grandTotal + monthlyPlanTotal;
 
 	// ── Dates / numbers ───────────────────────────────────────────────────────
 	const issueDate = raw.date || raw.issueDate || new Date().toISOString();
-	let validityDays = raw.validityDays != null ? num(raw.validityDays, 14) : 14;
-	if (raw.validUntil && raw.validityDays == null) {
+	const rawValidity = raw.validityDays ?? raw.validDays;
+	let validityDays = rawValidity != null ? num(rawValidity, 14) : 14;
+	if (raw.validUntil && rawValidity == null) {
 		const until = new Date(raw.validUntil).getTime();
 		const from = new Date(issueDate).getTime();
 		if (Number.isFinite(until) && Number.isFinite(from) && until > from) {
@@ -456,11 +519,13 @@ function normalizeProposalData(raw = {}) {
 		`${DOC_PREFIX[documentType]}-${Date.now().toString().slice(-6)}`;
 
 	// Payment milestone split normalized cleanly (aligned with ProposalModal 40/30/30 defaults)
+	const mergedPayment = { ...(breakdown.payment || {}), ...(raw.payment || {}) };
 	const payment = {
-		advancePct: num(raw.payment?.advancePct, 40),
-		designPct: num(raw.payment?.designPct, 30),
-		launchPct: num(raw.payment?.launchPct, 30),
+		advancePct: num(mergedPayment.advancePct, 40),
+		designPct: num(mergedPayment.designPct, 30),
+		launchPct: num(mergedPayment.launchPct, 30),
 	};
+	const milestones = computeMilestones(grandTotal, payment);
 
 	// Estimate timeline fallback if staff didn't specify a custom timeline string
 	const estTimeline = raw.estimate?.summary?.estimatedTimeline;
@@ -481,7 +546,7 @@ function normalizeProposalData(raw = {}) {
 		clientEmail: client.email || raw.clientEmail || "",
 		clientPhone: client.phone || raw.clientPhone || "",
 		clientAddress: raw.clientAddress || client.address || "",
-		clientGstin: raw.clientGstin || client.gstin || "",
+		clientGstin: raw.clientGstin || raw.clientTaxId || client.gstin || client.taxId || "",
 		documentNumber,
 		issueDate,
 		validityDays,
@@ -489,9 +554,9 @@ function normalizeProposalData(raw = {}) {
 		invoiceStatus: raw.invoiceStatus || raw.status || "Unpaid",
 		notes: raw.notes || "",
 		projectTitle: raw.projectTitle || raw.projectName || `${profile.label} Engagement`,
-		projectSummary: raw.projectSummary ? String(raw.projectSummary).trim() : "",
+		projectSummary: (raw.projectSummary || raw.scopeSummary) ? String(raw.projectSummary || raw.scopeSummary).trim() : "",
 		projectTypeLabel: profile.label,
-		timeline: raw.timeline || derivedTimeline,
+		timeline: raw.timeline || raw.estimatedTimeline || derivedTimeline,
 		pages: raw.pages || profile.defaultDeliverables,
 		overviewIncludes:
 			Array.isArray(raw.overviewIncludes) && raw.overviewIncludes.length > 0
@@ -504,16 +569,16 @@ function normalizeProposalData(raw = {}) {
 		hostingMonthly,
 		hostingYearly,
 		hostingIncludes:
-			Array.isArray(raw.hosting?.includes) && raw.hosting.includes.length > 0
-				? raw.hosting.includes
+			Array.isArray(mergedHosting.includes) && mergedHosting.includes.length > 0
+				? mergedHosting.includes
 				: profile.hostingIncludes,
 		maintenanceRatePct,
 		maintenanceAnnual,
 		maintenanceMonthlyEq,
 		maintenanceRoundedMonthly,
 		maintenanceIncludes:
-			Array.isArray(raw.maintenance?.includes) && raw.maintenance.includes.length > 0
-				? raw.maintenance.includes
+			Array.isArray(mergedMaint.includes) && mergedMaint.includes.length > 0
+				? mergedMaint.includes
 				: DEFAULT_MAINTENANCE_INCLUDES,
 		monthlyTotal,
 		termYears,
@@ -528,6 +593,7 @@ function normalizeProposalData(raw = {}) {
 		gstAmount,
 		grandTotal,
 		payment,
+		milestones,
 		signatureCertificate: raw.signatureCertificate || null,
 	};
 }
@@ -556,7 +622,7 @@ function createRenderer(doc, ctx) {
 		doc.fillColor(INK);
 	};
 	const subhead = (text) => {
-		ensure(28);
+		ensure(64);
 		doc.moveDown(0.35);
 		doc.font(FONT_BOLD).fontSize(10.5).fillColor(ACCENT).text(text, left, doc.y);
 		doc.y += 4;
@@ -661,17 +727,112 @@ function createRenderer(doc, ctx) {
 	return { ensure, sectionTitle, subhead, para, bullets, kv, table, totalBox, parties };
 }
 
-function headerBand(doc, ctx, d, title, metaPairs) {
-	const { left, cw, FONT, FONT_BOLD } = ctx;
-	doc.rect(0, 0, doc.page.width, 108).fill(ACCENT);
-	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(d.agency.name, left, 32);
-	doc.fillColor("#c7d2fe").font(FONT).fontSize(9).text(d.agency.email + (d.agency.phone ? `  ·  ${d.agency.phone}` : ""), left, 50);
-	if (d.agency.website) {
-		doc.fillColor("#c7d2fe").font(FONT).fontSize(8.5).text(d.agency.website, left, 64);
+/**
+ * Draw an official circular EasyDev seal badge using pure PDFKit vector paths.
+ */
+function drawAgencySeal(doc, cx, cy, d, ctx, opts = {}) {
+	const { FONT, FONT_BOLD } = ctx;
+	const r = opts.radius || 34;
+	const ringColor = opts.color || ACCENT;
+	const subtleFill = opts.fill || SOFT;
+	doc.save();
+	// Soft circular seal body + outer solid + dashed security ring (outside legend zone)
+	doc.circle(cx, cy, r).fillAndStroke(subtleFill, ringColor);
+	doc.circle(cx, cy, r - 2.5).lineWidth(1.4).strokeColor(ringColor).stroke();
+	doc.circle(cx, cy, r - 5.5).lineWidth(0.6).dash(2, { space: 2 }).strokeColor(ringColor).stroke();
+	doc.undash();
+
+	// Center ribbon band
+	doc.rect(cx - r + 2, cy - 8, (r - 2) * 2, 16).fill(ringColor);
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(7.2).text(d.agency.name.toUpperCase(), cx - r + 3, cy - 3.5, {
+		width: (r - 3) * 2,
+		align: "center",
+		lineBreak: false,
+	});
+
+	// Clean unobstructed upper & lower seal legends inside r - 6 zone
+	doc.fillColor(ringColor).font(FONT_BOLD).fontSize(4.6).text("OFFICIAL SEAL", cx - r + 4, cy - 17, {
+		width: (r - 4) * 2,
+		align: "center",
+		lineBreak: false,
+	});
+	const loc = String(d.agency.city || "INDIA").toUpperCase();
+	doc.font(FONT_BOLD).fontSize(4.4).text(`VERIFIED · ${loc}`, cx - r + 4, cy + 12, {
+		width: (r - 4) * 2,
+		align: "center",
+		lineBreak: false,
+	});
+	doc.restore();
+}
+
+/**
+ * Draw an emerald ESIGN VERIFIED circular verification badge when client signed electronically.
+ */
+function drawClientVerifiedSeal(doc, cx, cy, cert, ctx) {
+	const { FONT, FONT_BOLD } = ctx;
+	const r = 31;
+	doc.save();
+	doc.circle(cx, cy, r).fillAndStroke(GREEN_SOFT, GREEN);
+	doc.circle(cx, cy, r - 3).lineWidth(0.7).dash(2, { space: 2 }).strokeColor(GREEN).stroke();
+	doc.undash();
+	// Checkmark glyph drawn as crisp vector strokes
+	doc.moveTo(cx - 7, cy - 5).lineTo(cx - 2, cy + 1).lineTo(cx + 8, cy - 9)
+		.lineWidth(2).lineCap("round").lineJoin("round").strokeColor(GREEN).stroke();
+	doc.fillColor(GREEN).font(FONT_BOLD).fontSize(4.6).text("E-SIGN VERIFIED", cx - r + 6, cy + 5.5, {
+		width: (r - 6) * 2,
+		align: "center",
+		lineBreak: false,
+	});
+	const yr = cert?.signedAt ? new Date(cert.signedAt).toISOString().slice(0, 10) : "";
+	if (yr) {
+		doc.font(FONT).fontSize(4.4).fillColor(MUTED).text(yr, cx - r + 6, cy + 13.5, {
+			width: (r - 6) * 2,
+			align: "center",
+			lineBreak: false,
+		});
 	}
-	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(22).text(title, left, 28, { width: cw, align: "right" });
-	doc.fillColor("#c7d2fe").font(FONT).fontSize(9).text(metaPairs, left, 60, { width: cw, align: "right" });
-	doc.y = 128;
+	doc.restore();
+}
+
+/**
+ * Draw a clean stylized vector cursive signature stroke (non-overlapping pure Bezier strokes).
+ */
+function drawScriptSignature(doc, x, y, color = ACCENT) {
+	doc.save();
+	doc.strokeColor(color).lineCap("round").lineJoin("round").lineWidth(1.3);
+	doc.moveTo(x, y + 12)
+		.bezierCurveTo(x + 8, y - 4, x + 16, y + 18, x + 22, y + 4)
+		.bezierCurveTo(x + 28, y - 6, x + 30, y + 14, x + 38, y + 7)
+		.bezierCurveTo(x + 44, y + 2, x + 48, y + 12, x + 56, y + 6)
+		.bezierCurveTo(x + 64, y + 1, x + 72, y + 11, x + 84, y + 5)
+		.stroke();
+	// Subtle underline flourish
+	doc.lineWidth(0.8).moveTo(x + 2, y + 16).bezierCurveTo(x + 30, y + 13, x + 62, y + 17, x + 94, y + 13).stroke();
+	doc.restore();
+}
+
+function headerBand(doc, ctx, d, title, metaPairs, badge = null) {
+	const { left, cw, FONT, FONT_BOLD } = ctx;
+	doc.rect(0, 0, doc.page.width, 104).fill(ACCENT);
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(d.agency.name, left, 28);
+	doc.fillColor("#c7d2fe").font(FONT).fontSize(9).text(d.agency.email + (d.agency.phone ? `  ·  ${d.agency.phone}` : ""), left, 46);
+	if (d.agency.website) {
+		doc.fillColor("#c7d2fe").font(FONT).fontSize(8.5).text(d.agency.website, left, 60);
+	}
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(22).text(title, left, 24, { width: cw, align: "right" });
+	doc.fillColor("#c7d2fe").font(FONT).fontSize(9).text(metaPairs, left, 54, { width: cw, align: "right" });
+	if (badge && badge.text) {
+		const bW = Math.max(66, badge.text.length * 7.2 + 18);
+		const bx = left + cw - bW;
+		const by = 74;
+		doc.roundedRect(bx, by, bW, 18, 9).fill(badge.bg || "#ffffff");
+		doc.fillColor(badge.fg || ACCENT).font(FONT_BOLD).fontSize(8).text(badge.text.toUpperCase(), bx, by + 5, {
+			width: bW,
+			align: "center",
+			lineBreak: false,
+		});
+	}
+	doc.y = 120;
 	doc.fillColor(INK);
 }
 
@@ -689,14 +850,14 @@ function renderSignatureCertificate(doc, r, d, ctx) {
 	const metaH = doc.font(FONT).fontSize(9).heightOfString(metaLine, { width: textW });
 	const consentH = doc.font(FONT).fontSize(9).heightOfString(consentLine, { width: textW });
 	const hashH = hashLine ? doc.font(FONT).fontSize(8).heightOfString(hashLine, { width: textW }) + 4 : 0;
-	const boxH = Math.max(92, 34 + signerH + 3 + metaH + 3 + consentH + hashH + 12);
+	const boxH = Math.max(88, 34 + signerH + 3 + metaH + 3 + consentH + hashH + 12);
 
-	r.ensure(boxH + 16);
-	const y = doc.y + 8;
+	r.ensure(boxH + 14);
+	const y = doc.y + 6;
 	doc.roundedRect(left, y, cw, boxH, 8).fillAndStroke(GREEN_SOFT, "#a7f3d0");
 	let cy = y + 12;
-	doc.fillColor(GREEN).font(FONT_BOLD).fontSize(10.5).text("ELECTRONIC SIGNATURE AUDIT CERTIFICATE (ESIGN / UETA)", left + 14, cy, { width: textW });
-	cy += 20;
+	doc.fillColor(GREEN).font(FONT_BOLD).fontSize(10).text("ELECTRONIC SIGNATURE AUDIT CERTIFICATE (ESIGN / UETA)", left + 14, cy, { width: textW });
+	cy += 18;
 	doc.fillColor(INK).font(FONT).fontSize(9).text(signerLine, left + 14, cy, { width: textW });
 	cy += signerH + 3;
 	doc.text(metaLine, left + 14, cy, { width: textW });
@@ -704,26 +865,28 @@ function renderSignatureCertificate(doc, r, d, ctx) {
 	doc.text(consentLine, left + 14, cy, { width: textW });
 	cy += consentH + 4;
 	if (hashLine) {
-		doc.font(FONT).fontSize(8).fillColor(MUTED).text(hashLine, left + 14, cy, { width: textW });
+		doc.font(FONT).fontSize(7.8).fillColor(MUTED).text(hashLine, left + 14, cy, { width: textW });
 	}
-	doc.y = y + boxH + 12;
+	doc.y = y + boxH + 10;
 }
 
 // Shared contract-terms section
 function renderContractTerms(doc, r, d, ctx, sectionNo) {
+	const m = d.money;
+	const ms = d.milestones;
 	r.sectionTitle(sectionNo, "Commercial & Legal Terms");
 	r.subhead("Payment Schedule");
 	r.bullets([
-		`${d.payment.advancePct}% advance upon execution to initiate engagement`,
-		`${d.payment.designPct}% upon architecture / design milestone approval`,
-		`${d.payment.launchPct}% prior to production release & handover`,
-		...(d.launchTotal > 0 ? ["One-time setup / launch fees payable before production deployment"] : []),
-		...(d.monthlyTotal > 0 ? [`Monthly hosting & maintenance (${d.money(d.monthlyTotal)}/mo) billed monthly in advance`] : []),
+		`${ms.advPct}% Advance (${m(ms.advanceAmount)}) upon execution to initiate project kickoff`,
+		`${ms.desPct}% Architecture & Design Milestone (${m(ms.designAmount)}) upon prototype / core build approval`,
+		`${ms.launchPct}% Final Handover Milestone (${m(ms.launchAmount)}) prior to production deployment & IP release`,
+		...(d.launchTotal > 0 ? [`Includes one-time setup / launch infrastructure fees (${m(d.launchTotal)}) in project total above`] : []),
+		...(d.monthlyTotal > 0 ? [`Optional managed hosting & maintenance (${m(d.monthlyTotal)}/mo) billed monthly in advance post-launch`] : []),
 	]);
 	r.subhead("Taxation");
 	r.bullets([
 		d.gstRate > 0
-			? `Commercial figures above exclude GST unless explicitly itemized; GST @ ${d.gstRate}% applies on tax invoices.`
+			? `GST @ ${d.gstRate}% (${m(d.gstAmount)} on one-time taxable scope of ${m(d.taxable)}) is itemized on statutory tax invoices.`
 			: "No GST is charged on this document where supplier is exempt or transaction is zero-rated; applicable statutory taxes will be itemized if due.",
 	]);
 	r.subhead("Intellectual Property & Ownership");
@@ -746,24 +909,84 @@ function renderContractTerms(doc, r, d, ctx, sectionNo) {
 	]);
 }
 
-function signatureLines(doc, r, d, ctx) {
-	const { left, right, FONT, FONT_BOLD } = ctx;
-	doc.moveDown(0.4);
-	r.kv("Client Name:", d.clientName);
-	r.kv("Organization:", d.company);
-	if (d.clientEmail) r.kv("Email:", d.clientEmail);
-	doc.moveDown(0.3);
-	["Authorized Signatory Name:", "Designation:", "Authorized Signature:", "Date:"].forEach((label) => {
-		r.ensure(24);
-		const y = doc.y;
-		doc.font(FONT).fontSize(9.5).fillColor(INK).text(label, left, y, { width: 185 });
-		doc.moveTo(left + 195, y + 10).lineTo(right, y + 10).strokeColor(LINE).lineWidth(1).stroke();
-		doc.y = y + 22;
-	});
-	doc.moveDown(0.4);
-	r.para("For and on behalf of:", { bold: true });
-	doc.font(FONT_BOLD).fontSize(10.5).fillColor(INK).text(d.agency.name, left, doc.y);
-	doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(`${d.agency.founder} · ${d.agency.title}\n${d.agency.email}`, left, doc.y + 2);
+/**
+ * Side-by-side 2-column countersigned execution panel featuring Client authorization
+ * on the left (filled dynamically when electronically signed) and EasyDev Authorized
+ * Signatory + Vector Official Seal on the right.
+ */
+function signatureLines(doc, r, d, ctx, opts = {}) {
+	const { left, cw, FONT, FONT_BOLD } = ctx;
+	const cert = d.signatureCertificate;
+	const boxH = 152;
+	const headingOffset = opts.heading ? 24 : 0;
+	r.ensure(boxH + headingOffset + 16);
+	if (opts.heading) {
+		doc.moveDown(0.35);
+		doc.font(FONT_BOLD).fontSize(10.5).fillColor(ACCENT).text(opts.heading, left, doc.y);
+		doc.y += 4;
+		doc.fillColor(INK);
+	}
+
+	const top = doc.y + 4;
+	const gap = 14;
+	const colW = (cw - gap) / 2;
+	const lx = left;
+	const rx = left + colW + gap;
+
+	// Left Card: For Client
+	doc.roundedRect(lx, top, colW, boxH, 8).fillAndStroke("#ffffff", LINE);
+	doc.rect(lx, top, colW, 24).fill(SOFT);
+	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(8.5).text("FOR CLIENT / AUTHORIZED SIGNATORY", lx + 12, top + 8, { width: colW - 24 });
+
+	if (cert) {
+		drawClientVerifiedSeal(doc, lx + colW - 36, top + 58, cert, ctx);
+		const signerName = cert.signerName || d.clientName;
+		const signedDate = cert.signedAt ? new Date(cert.signedAt).toISOString().replace("T", " ").slice(0, 19) + " UTC" : formatDate(d.issueDate);
+		doc.fillColor(INK).font(FONT_BOLD).fontSize(9.5).text(d.company || d.clientName, lx + 12, top + 34, { width: colW - 86 });
+		doc.fillColor(MUTED).font(FONT).fontSize(8.5).text(signerName, lx + 12, top + 48, { width: colW - 86 });
+		drawScriptSignature(doc, lx + 14, top + 68, GREEN);
+		doc.fillColor(GREEN).font(FONT_BOLD).fontSize(8.5).text(`/s/ ${signerName}`, lx + 12, top + 90, { width: colW - 24 });
+		doc.fillColor(MUTED).font(FONT).fontSize(8).text(`Electronically Executed: ${signedDate}`, lx + 12, top + 106, { width: colW - 24 });
+		if (d.clientEmail) {
+			doc.text(`Verified Email: ${d.clientEmail}`, lx + 12, top + 120, { width: colW - 24 });
+		}
+	} else {
+		doc.fillColor(INK).font(FONT_BOLD).fontSize(9.5).text(d.company || d.clientName, lx + 12, top + 32, { width: colW - 24 });
+		doc.fillColor(MUTED).font(FONT).fontSize(8).text(
+			[d.clientName !== d.company ? d.clientName : "", d.clientEmail].filter(Boolean).join("  ·  "),
+			lx + 12,
+			top + 46,
+			{ width: colW - 24 },
+		);
+		let fy = top + 64;
+		["Name:", "Designation:", "Signature:", "Date:"].forEach((label) => {
+			doc.font(FONT).fontSize(8.5).fillColor(MUTED).text(label, lx + 12, fy, { width: 64 });
+			doc.moveTo(lx + 78, fy + 9).lineTo(lx + colW - 12, fy + 9).strokeColor(LINE).lineWidth(0.9).stroke();
+			fy += 20;
+		});
+	}
+
+	// Right Card: For Service Provider (EasyDev + Official Seal + Digital Signature)
+	doc.roundedRect(rx, top, colW, boxH, 8).fillAndStroke("#ffffff", LINE);
+	doc.rect(rx, top, colW, 24).fill(SOFT);
+	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(8.2).text("FOR SERVICE PROVIDER · AUTHORIZED SEAL", rx + 12, top + 8, { width: colW - 24, lineBreak: false });
+
+	drawAgencySeal(doc, rx + colW - 42, top + 66, d, ctx, { radius: 32 });
+	doc.fillColor(INK).font(FONT_BOLD).fontSize(10).text(d.agency.name, rx + 12, top + 34, { width: colW - 94 });
+	doc.fillColor(MUTED).font(FONT).fontSize(8.5).text(`${d.agency.founder} · ${d.agency.title}`, rx + 12, top + 49, { width: colW - 94 });
+	doc.fillColor(FAINT).font(FONT).fontSize(8).text(d.agency.email, rx + 12, top + 62, { width: colW - 94 });
+
+	drawScriptSignature(doc, rx + 14, top + 76, ACCENT);
+	doc.fillColor(INK).font(FONT_BOLD).fontSize(8.5).text(d.agency.founder, rx + 12, top + 98, { width: colW - 94 });
+	doc.fillColor(MUTED).font(FONT).fontSize(8).text(`Authorized Signatory · ${d.agency.name}`, rx + 12, top + 111, { width: colW - 24 });
+	doc.fillColor(FAINT).font(FONT).fontSize(7.8).text(
+		`Digitally Issued: ${formatDate(d.issueDate)}${d.agency.gstin ? `  ·  GSTIN: ${d.agency.gstin}` : ""}`,
+		rx + 12,
+		top + 126,
+		{ width: colW - 24 },
+	);
+
+	doc.y = top + boxH + 10;
 	renderSignatureCertificate(doc, r, d, ctx);
 }
 
@@ -776,11 +999,11 @@ function renderProposal(doc, r, d, ctx) {
 
 	// Cover Page
 	doc.rect(0, 0, doc.page.width, doc.page.height).fill("#ffffff");
-	doc.rect(0, 0, doc.page.width, 224).fill(ACCENT);
-	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(d.agency.name, left, 48);
-	doc.fillColor("#c7d2fe").font(FONT).fontSize(10).text(d.profile.subtitle, left, 68);
-	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(23).text(d.projectTitle, left, 112, { width: cw });
-	doc.y = 260;
+	doc.rect(0, 0, doc.page.width, 212).fill(ACCENT);
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(d.agency.name, left, 42);
+	doc.fillColor("#c7d2fe").font(FONT).fontSize(10).text(d.profile.subtitle, left, 62);
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(23).text(d.projectTitle, left, 102, { width: cw });
+	doc.y = 240;
 	doc.fillColor(INK);
 	[
 		["Prepared For", `${d.company}${d.company !== d.clientName ? ` (Attn: ${d.clientName})` : ""}`],
@@ -791,11 +1014,37 @@ function renderProposal(doc, r, d, ctx) {
 	].forEach(([k, v]) => {
 		const y = doc.y;
 		doc.font(FONT).fontSize(8.5).fillColor(FAINT).text(k.toUpperCase(), left, y);
-		doc.font(FONT_BOLD).fontSize(12).fillColor(INK).text(String(v), left, y + 11, { width: cw });
-		doc.moveDown(0.75);
+		doc.font(FONT_BOLD).fontSize(11.5).fillColor(INK).text(String(v), left, y + 11, { width: cw });
+		doc.moveDown(0.55);
 	});
-	doc.font(FONT).fontSize(8.5).fillColor(FAINT).text("Confidential — Prepared Exclusively for Client Review", left, doc.page.height - 92);
-	doc.text(`© ${new Date(d.issueDate).getFullYear()} ${d.agency.name}. All Rights Reserved.`, left, doc.page.height - 78);
+
+	// Executive Investment Snapshot Card on lower cover page
+	const snapY = Math.max(doc.y + 12, 486);
+	doc.roundedRect(left, snapY, cw, 118, 10).fillAndStroke(SOFT, "#c7d2fe");
+	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(9).text("EXECUTIVE INVESTMENT SNAPSHOT", left + 18, snapY + 14);
+	const halfW = (cw - 36) / 2;
+	doc.fillColor(MUTED).font(FONT).fontSize(8.5).text("ONE-TIME PROJECT INVESTMENT", left + 18, snapY + 38, { width: halfW });
+	doc.fillColor(INK).font(FONT_BOLD).fontSize(17).text(m(d.grandTotal), left + 18, snapY + 50, { width: halfW });
+	const taxNote = d.gstRate > 0 ? `Incl. ${d.gstRate}% GST (${m(d.gstAmount)})` : d.discount > 0 ? `After ${m(d.discount)} discount` : "Development & Launch Setup";
+	doc.fillColor(MUTED).font(FONT).fontSize(8).text(taxNote, left + 18, snapY + 73, { width: halfW });
+
+	doc.fillColor(MUTED).font(FONT).fontSize(8.5).text(`OPTIONAL ${d.termYears}-YEAR SUPPORT TCO`, left + 18 + halfW, snapY + 38, { width: halfW, align: "right" });
+	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(15).text(m(d.proposalSubtotal), left + 18 + halfW, snapY + 50, { width: halfW, align: "right" });
+	doc.fillColor(MUTED).font(FONT).fontSize(8).text(`${m(d.monthlyTotal)}/mo Managed Cloud & SLA  ·  ${d.timeline}`, left + 18 + halfW, snapY + 73, { width: halfW, align: "right" });
+
+	doc.moveTo(left + 18, snapY + 92).lineTo(left + cw - 18, snapY + 92).strokeColor("#c7d2fe").lineWidth(0.7).stroke();
+	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(8.2).text(
+		`Milestones: ${d.milestones.advPct}% Kickoff (${m(d.milestones.advanceAmount)})   ·   ${d.milestones.desPct}% Build (${m(d.milestones.designAmount)})   ·   ${d.milestones.launchPct}% Launch (${m(d.milestones.launchAmount)})`,
+		left + 18,
+		snapY + 99,
+		{ width: cw - 36, align: "center" },
+	);
+
+	// Bottom cover confidentiality + official agency seal
+	drawAgencySeal(doc, left + cw - 38, doc.page.height - 96, d, ctx, { radius: 33 });
+	doc.font(FONT).fontSize(8.5).fillColor(FAINT).text("Confidential — Prepared Exclusively for Client Review", left, doc.page.height - 100);
+	doc.text(`© ${new Date(d.issueDate).getFullYear()} ${d.agency.name}. All Rights Reserved.`, left, doc.page.height - 86);
+	doc.fillColor(MUTED).font(FONT_BOLD).fontSize(8).text(`Authorized Electronic Issue · Ref ${d.documentNumber}`, left, doc.page.height - 70);
 
 	doc.addPage();
 	doc.y = doc.page.margins.top;
@@ -809,10 +1058,13 @@ function renderProposal(doc, r, d, ctx) {
 	r.para(`Thank you for the opportunity to collaborate with ${d.company}. We are pleased to present this proposal for the ${d.profile.letterFocus}.`);
 	r.para(`This document defines the technical scope, deliverables, estimated delivery schedule (${d.timeline}), transparent development investment, and a ${d.termYears}-year operational support option designed for reliability and predictable total cost of ownership.`);
 	if (d.notes) r.para(d.notes);
-	doc.moveDown(0.3);
+	doc.moveDown(0.2);
 	r.para("Sincerely,");
+	drawScriptSignature(doc, left, doc.y, ACCENT);
+	doc.y += 20;
 	doc.font(FONT_BOLD).fontSize(10.5).fillColor(INK).text(d.agency.founder, left, doc.y);
 	doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(`${d.agency.title}, ${d.agency.name}\n${d.agency.email}`, left, doc.y + 2);
+	doc.y += 14;
 
 	r.sectionTitle(2, "Project Scope & Deliverables");
 	r.kv("Project Category:", d.projectTypeLabel);
@@ -850,15 +1102,21 @@ function renderProposal(doc, r, d, ctx) {
 	r.bullets(d.maintenanceIncludes);
 	r.totalBox("Combined Monthly Hosting & Maintenance", d.monthlyTotal);
 
-	r.sectionTitle(6, `${d.termYears}-Year Financial Summary`);
+	r.sectionTitle(6, `Commercial Pricing & ${d.termYears}-Year TCO`);
+	const summaryRows = [
+		["A. Development Investment (One-Time)", m(d.developmentTotal)],
+		["A. Launch & Infrastructure Setup (One-Time)", m(d.launchTotal)],
+	];
+	if (d.discount > 0) summaryRows.push(["Less: Client Discount Applied", `- ${m(d.discount)}`]);
+	if (d.gstRate > 0) summaryRows.push([`Plus: Statutory GST (${d.gstRate}%)`, m(d.gstAmount)]);
+	summaryRows.push(["Total Initial Project Investment (One-Time)", m(d.grandTotal)]);
+	if (d.monthlyTotal > 0) {
+		summaryRows.push([`B. Optional Managed Support (${d.termMonths} mos × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)]);
+	}
 	r.table(
-		[{ label: "Investment Item", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
-		[
-			["One-Time Development", m(d.developmentTotal)],
-			["Launch & Setup", m(d.launchTotal)],
-			[`Managed Support (${d.termMonths} months × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)],
-		],
-		{ totalRow: [`${d.termYears}-Year Total (Before GST)`, m(d.proposalSubtotal)] },
+		[{ label: "Investment Component", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
+		summaryRows,
+		{ totalRow: [`${d.termYears}-Year Total Cost of Ownership (TCO)`, m(d.proposalSubtotal)] },
 	);
 
 	r.sectionTitle(7, "Service Level Agreement (SLA)");
@@ -910,7 +1168,13 @@ function lineItemsTable(doc, r, d, ctx) {
 // QUOTATION
 // ═══════════════════════════════════════════════════════════════════════════════
 function renderQuotation(doc, r, d, ctx) {
-	headerBand(doc, ctx, d, "QUOTATION", `${d.documentNumber}\nIssued: ${formatDate(d.issueDate)}`);
+	const m = d.money;
+	const ms = d.milestones;
+	headerBand(doc, ctx, d, "QUOTATION", `${d.documentNumber}\nIssued: ${formatDate(d.issueDate)}`, {
+		text: `VALID ${d.validityDays}D`,
+		bg: "#ffffff",
+		fg: ACCENT,
+	});
 	r.parties(
 		"From",
 		[
@@ -932,31 +1196,46 @@ function renderQuotation(doc, r, d, ctx) {
 	r.kv("Project:", `${d.projectTitle} (${d.projectTypeLabel})`);
 	r.kv("Estimated Timeline:", d.timeline);
 	r.kv("Valid Until:", `${formatDate(d.dueDate)} (${d.validityDays} days)`);
-	doc.moveDown(0.3);
 	r.sectionTitle(null, "Quotation Line Items");
 	lineItemsTable(doc, r, d, ctx);
 	billingSummary(doc, r, d, ctx, { totalLabel: "Grand Total" });
-	r.sectionTitle(null, "Commercial Terms");
+	r.sectionTitle(null, "Commercial Terms & Milestones");
 	r.bullets([
-		`Payment Milestones: ${d.payment.advancePct}% advance · ${d.payment.designPct}% design/milestone · ${d.payment.launchPct}% launch`,
-		d.gstRate > 0 ? `GST @ ${d.gstRate}% included in Grand Total above.` : "No GST applied on this quotation (unregistered / zero-rated).",
+		`Payment Milestones: ${ms.advPct}% advance (${m(ms.advanceAmount)}) · ${ms.desPct}% design/milestone (${m(ms.designAmount)}) · ${ms.launchPct}% launch (${m(ms.launchAmount)})`,
+		d.gstRate > 0 ? `GST @ ${d.gstRate}% (${m(d.gstAmount)}) included in Grand Total above.` : "No GST applied on this quotation (unregistered / zero-rated).",
 		`Valid for ${d.validityDays} calendar days from ${formatDate(d.issueDate)}.`,
 	]);
 	if (d.notes) {
-		r.sectionTitle(null, "Notes");
+		r.subhead("Special Notes");
 		r.para(d.notes);
 	}
-	doc.moveDown(0.6);
-	r.para("Accepted & Approved By:", { bold: true });
-	signatureLines(doc, r, d, ctx);
+	doc.moveDown(0.2);
+	signatureLines(doc, r, d, ctx, { heading: "Execution & Authorization" });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // INVOICE
 // ═══════════════════════════════════════════════════════════════════════════════
+function invoiceStatusBadge(status) {
+	const s = String(status || "Unpaid").toLowerCase();
+	if (s.includes("paid") && !s.includes("unpaid")) return { text: "PAID", bg: GREEN_SOFT, fg: GREEN };
+	if (s.includes("partial")) return { text: "PARTIAL", bg: AMBER_SOFT, fg: AMBER };
+	if (s.includes("overdue")) return { text: "OVERDUE", bg: ROSE_SOFT, fg: ROSE };
+	return { text: String(status || "UNPAID").toUpperCase(), bg: "#ffffff", fg: ROSE };
+}
+
 function renderInvoice(doc, r, d, ctx) {
-	const { left, cw, FONT } = ctx;
-	headerBand(doc, ctx, d, d.gstRate > 0 && d.agency.gstin ? "TAX INVOICE" : "INVOICE", `${d.documentNumber}\nStatus: ${d.invoiceStatus}`);
+	const { left, cw, FONT, FONT_BOLD } = ctx;
+	const m = d.money;
+	const badge = invoiceStatusBadge(d.invoiceStatus);
+	headerBand(
+		doc,
+		ctx,
+		d,
+		d.gstRate > 0 && d.agency.gstin ? "TAX INVOICE" : "INVOICE",
+		`${d.documentNumber}\nIssued: ${formatDate(d.issueDate)}  ·  Due: ${formatDate(d.dueDate)}`,
+		badge,
+	);
 	r.parties(
 		"Billed By",
 		[
@@ -982,7 +1261,6 @@ function renderInvoice(doc, r, d, ctx) {
 	r.kv("Invoice Date:", formatDate(d.issueDate), { labelWidth: cw * 0.24 });
 	r.kv("Payment Due Date:", formatDate(d.dueDate), { labelWidth: cw * 0.24 });
 	r.kv("Engagement:", `${d.projectTitle} (${d.projectTypeLabel})`, { labelWidth: cw * 0.24 });
-	doc.moveDown(0.3);
 	r.sectionTitle(null, "Billed Services");
 	lineItemsTable(doc, r, d, ctx);
 	billingSummary(doc, r, d, ctx, { totalLabel: "Total Amount Due", color: GREEN });
@@ -994,31 +1272,46 @@ function renderInvoice(doc, r, d, ctx) {
 		r.para(`Remit via Bank Transfer / UPI using Invoice Reference "${d.documentNumber}" (details available via ${d.agency.email}).`);
 	}
 	r.bullets([
-		`Please complete payment by ${formatDate(d.dueDate)}.`,
+		`Please complete payment of ${m(d.grandTotal)} by ${formatDate(d.dueDate)}.`,
 		d.gstRate > 0
-			? `Tax Notice: Amounts itemized above are subtotal + ${d.gstRate}% GST (${d.money(d.gstAmount)}).`
+			? `Tax Notice: Taxable value ${m(d.taxable)} + ${d.gstRate}% GST (${m(d.gstAmount)}).`
 			: "Tax Notice: No GST charged (supplier unregistered / zero-rated export of services).",
 		"Late payments exceeding 7 days past due date may pause scheduled sprint/hosting support.",
 	]);
 	if (d.notes) {
-		r.sectionTitle(null, "Notes");
+		r.subhead("Remittance Notes");
 		r.para(d.notes);
 	}
-	doc.moveDown(0.6);
-	doc.font(FONT).fontSize(8.5).fillColor(FAINT).text(
-		`System-generated electronic invoice (${d.documentNumber}) issued by ${d.agency.name}.`,
-		left,
-		doc.y,
-		{ width: cw },
+
+	// Authorized Billing Authentication Card + EasyDev Seal
+	const authH = 92;
+	r.ensure(authH + 14);
+	const ay = doc.y + 4;
+	doc.roundedRect(left, ay, cw, authH, 8).fillAndStroke("#ffffff", LINE);
+	drawAgencySeal(doc, left + cw - 48, ay + authH / 2, d, ctx, { radius: 32, color: GREEN, fill: GREEN_SOFT });
+	doc.fillColor(GREEN).font(FONT_BOLD).fontSize(8.5).text("AUTHORIZED ELECTRONIC BILLING VERIFICATION", left + 14, ay + 12, { width: cw - 110 });
+	drawScriptSignature(doc, left + 14, ay + 28, ACCENT);
+	doc.fillColor(INK).font(FONT_BOLD).fontSize(9).text(`${d.agency.founder} · ${d.agency.title}, ${d.agency.name}`, left + 14, ay + 52, { width: cw - 110 });
+	doc.fillColor(MUTED).font(FONT).fontSize(8).text(
+		`Invoice ${d.documentNumber} · SAC ${d.agency.sacCode} · Status: ${d.invoiceStatus}`,
+		left + 14,
+		ay + 66,
+		{ width: cw - 110 },
 	);
+	doc.y = ay + authH + 10;
+	renderSignatureCertificate(doc, r, d, ctx);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // CONTRACT / SERVICE AGREEMENT
 // ═══════════════════════════════════════════════════════════════════════════════
 function renderContract(doc, r, d, ctx) {
-	const { left, cw, FONT, FONT_BOLD } = ctx;
-	headerBand(doc, ctx, d, "SERVICE AGREEMENT", `${d.documentNumber}\nEffective: ${formatDate(d.issueDate)}`);
+	const m = d.money;
+	headerBand(doc, ctx, d, "SERVICE AGREEMENT", `${d.documentNumber}\nEffective: ${formatDate(d.issueDate)}`, {
+		text: "BINDING MSA",
+		bg: "#ffffff",
+		fg: ACCENT,
+	});
 	r.para(`This Master Service Agreement ("Agreement") is entered into as of ${formatDate(d.issueDate)} by and between:`);
 	r.parties(
 		"Service Provider",
@@ -1034,14 +1327,20 @@ function renderContract(doc, r, d, ctx) {
 	r.bullets(d.overviewIncludes);
 
 	r.sectionTitle(null, "2. Commercial Summary");
+	const contractRows = [
+		["A. Development Investment (One-Time)", m(d.developmentTotal)],
+		["A. Launch & Infrastructure Setup (One-Time)", m(d.launchTotal)],
+	];
+	if (d.discount > 0) contractRows.push(["Less: Approved Discount", `- ${m(d.discount)}`]);
+	if (d.gstRate > 0) contractRows.push([`Plus: Statutory GST (${d.gstRate}%)`, m(d.gstAmount)]);
+	contractRows.push(["Total Initial Contract Value (One-Time)", m(d.grandTotal)]);
+	if (d.monthlyTotal > 0) {
+		contractRows.push([`B. Optional Managed Hosting & Maintenance (${d.termMonths} mos × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)]);
+	}
 	r.table(
-		[{ label: "Item", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
-		[
-			["Development Investment", d.money(d.developmentTotal)],
-			["Launch & Infrastructure Setup", d.money(d.launchTotal)],
-			[`Managed Hosting & Maintenance (${d.termMonths} mos × ${d.money(d.monthlyTotal)})`, d.money(d.monthlyPlanTotal)],
-		],
-		{ totalRow: [`${d.termYears}-Year Total Commitment (${d.gstRate > 0 ? "Excl. GST" : "Excl. Applicable Taxes"})`, d.money(d.proposalSubtotal)] },
+		[{ label: "Item", w: d.agency ? ctx.cw * 0.7 : 340 }, { label: "Amount", w: ctx.cw * 0.3, align: "right" }],
+		contractRows,
+		{ totalRow: [`${d.termYears}-Year Total Commitment (${d.gstRate > 0 ? "Incl. Initial Tax" : "Excl. Applicable Taxes"})`, m(d.proposalSubtotal)] },
 	);
 
 	renderContractTerms(doc, r, d, ctx, "3");
@@ -1053,25 +1352,7 @@ function renderContract(doc, r, d, ctx) {
 
 	r.sectionTitle(null, d.notes ? "5. Execution & Signatures" : "4. Execution & Signatures");
 	r.para("IN WITNESS WHEREOF, the parties execute this Agreement as of the Effective Date written above.");
-	doc.moveDown(0.4);
-	const block = (heading, lines) => {
-		r.ensure(110);
-		doc.font(FONT_BOLD).fontSize(10.5).fillColor(ACCENT).text(heading, left, doc.y);
-		doc.y += 6;
-		doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(lines.filter(Boolean).join("   ·   "), left, doc.y, { width: cw });
-		doc.y += 6;
-		["Name:", "Designation:", "Signature:", "Date:"].forEach((lbl) => {
-			r.ensure(22);
-			const y = doc.y;
-			doc.font(FONT).fontSize(9.5).fillColor(INK).text(lbl, left, y, { width: 105 });
-			doc.moveTo(left + 115, y + 10).lineTo(ctx.right, y + 10).strokeColor(LINE).lineWidth(1).stroke();
-			doc.y = y + 20;
-		});
-		doc.moveDown(0.4);
-	};
-	block("For Service Provider", [d.agency.name, d.agency.founder]);
-	block("For Client", [d.company, d.clientName]);
-	renderSignatureCertificate(doc, r, d, ctx);
+	signatureLines(doc, r, d, ctx);
 }
 
 const RENDERERS = {

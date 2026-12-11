@@ -108,4 +108,50 @@ test('proposalPdf generates valid PDFs with dynamic project profiles, currency w
     },
   });
   assert.ok(signedBuf.length > baseBuf.length, 'Signed countersigned PDF should include the ESIGN Audit Certificate page');
+
+  // Verify flat alias + breakdown flattening + exact milestone calculations
+  const flatNormalized = normalizeProposalData({
+    documentType: 'quotation',
+    currency: 'INR',
+    discountAmount: 5000,
+    taxRate: 18,
+    breakdown: {
+      development: { items: [{ component: 'Backend API', amount: 100000 }] },
+      launch: { total: 5000 },
+      payment: { advancePct: 40, designPct: 30, launchPct: 30 },
+    },
+  });
+  assert.equal(flatNormalized.oneTimeSubtotal, 105000);
+  assert.equal(flatNormalized.taxable, 100000);
+  assert.equal(flatNormalized.gstAmount, 18000);
+  assert.equal(flatNormalized.grandTotal, 118000);
+  assert.equal(
+    flatNormalized.milestones.advanceAmount + flatNormalized.milestones.designAmount + flatNormalized.milestones.launchAmount,
+    118000,
+  );
+
+  // Verify microservice APP_NAME never leaks as client-facing agency name
+  const prevAppName = process.env.APP_NAME;
+  const prevAgencyName = process.env.AGENCY_NAME;
+  process.env.APP_NAME = 'lead-microservice';
+  delete process.env.AGENCY_NAME;
+  const freshMod = await import(`../src/utils/proposalPdf.js?brand=${Date.now()}`);
+  const cleanBrand = freshMod.normalizeProposalData({});
+  assert.equal(cleanBrand.agency.name, 'EasyDev');
+  if (prevAppName !== undefined) process.env.APP_NAME = prevAppName; else delete process.env.APP_NAME;
+  if (prevAgencyName !== undefined) process.env.AGENCY_NAME = prevAgencyName;
+
+  // Verify all 4 document types render cleanly into valid %PDF- buffers
+  for (const dt of ['proposal', 'quotation', 'invoice', 'contract']) {
+    const out = await buildProposalPdfBuffer({
+      documentType: dt,
+      currency: 'INR',
+      gstRate: 18,
+      discount: 2000,
+      development: { items: [{ component: 'Platform Core', amount: 100000 }] },
+      launch: { total: 10000 },
+      hosting: { monthly: 5000 },
+    });
+    assert.ok(Buffer.isBuffer(out) && out.subarray(0, 5).toString('utf8') === '%PDF-', `${dt} must render a valid PDF`);
+  }
 });
