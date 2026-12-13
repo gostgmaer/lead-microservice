@@ -942,27 +942,32 @@ function signatureLines(doc, r, d, ctx, opts = {}) {
 		drawClientVerifiedSeal(doc, lx + colW - 36, top + 58, cert, ctx);
 		const signerName = cert.signerName || d.clientName;
 		const signedDate = cert.signedAt ? new Date(cert.signedAt).toISOString().replace("T", " ").slice(0, 19) + " UTC" : formatDate(d.issueDate);
-		doc.fillColor(INK).font(FONT_BOLD).fontSize(9.5).text(d.company || d.clientName, lx + 12, top + 34, { width: colW - 86 });
-		doc.fillColor(MUTED).font(FONT).fontSize(8.5).text(signerName, lx + 12, top + 48, { width: colW - 86 });
-		drawScriptSignature(doc, lx + 14, top + 68, GREEN);
-		doc.fillColor(GREEN).font(FONT_BOLD).fontSize(8.5).text(`/s/ ${signerName}`, lx + 12, top + 90, { width: colW - 24 });
-		doc.fillColor(MUTED).font(FONT).fontSize(8).text(`Electronically Executed: ${signedDate}`, lx + 12, top + 106, { width: colW - 24 });
+		const compText = d.company || d.clientName;
+		const compW = colW - 86;
+		const compH = doc.font(FONT_BOLD).fontSize(9.5).heightOfString(compText, { width: compW });
+		doc.fillColor(INK).font(FONT_BOLD).fontSize(9.5).text(compText, lx + 12, top + 30, { width: compW });
+		const signerY = top + 32 + Math.min(22, compH);
+		doc.fillColor(MUTED).font(FONT).fontSize(8.2).text(signerName, lx + 12, signerY, { width: compW });
+		const sigY = Math.max(top + 66, signerY + 15);
+		drawScriptSignature(doc, lx + 14, sigY, GREEN);
+		doc.fillColor(GREEN).font(FONT_BOLD).fontSize(8.5).text(`/s/ ${signerName}`, lx + 12, sigY + 21, { width: colW - 24 });
+		doc.fillColor(MUTED).font(FONT).fontSize(8).text(`Electronically Executed: ${signedDate}`, lx + 12, sigY + 35, { width: colW - 24 });
 		if (d.clientEmail) {
-			doc.text(`Verified Email: ${d.clientEmail}`, lx + 12, top + 120, { width: colW - 24 });
+			doc.text(`Verified Email: ${d.clientEmail}`, lx + 12, sigY + 47, { width: colW - 24 });
 		}
 	} else {
-		doc.fillColor(INK).font(FONT_BOLD).fontSize(9.5).text(d.company || d.clientName, lx + 12, top + 32, { width: colW - 24 });
-		doc.fillColor(MUTED).font(FONT).fontSize(8).text(
-			[d.clientName !== d.company ? d.clientName : "", d.clientEmail].filter(Boolean).join("  ·  "),
-			lx + 12,
-			top + 46,
-			{ width: colW - 24 },
-		);
-		let fy = top + 64;
+		const compText = d.company || d.clientName;
+		const compW = colW - 24;
+		const compH = doc.font(FONT_BOLD).fontSize(9.5).heightOfString(compText, { width: compW });
+		doc.fillColor(INK).font(FONT_BOLD).fontSize(9.5).text(compText, lx + 12, top + 30, { width: compW });
+		const metaY = top + 32 + Math.min(22, compH);
+		const subLine = [d.clientName !== d.company ? d.clientName : "", d.clientEmail].filter(Boolean).join("  ·  ");
+		doc.fillColor(MUTED).font(FONT).fontSize(7.6).text(subLine, lx + 12, metaY, { width: compW, ellipsis: true, lineBreak: false });
+		let fy = Math.max(top + 62, metaY + 14);
 		["Name:", "Designation:", "Signature:", "Date:"].forEach((label) => {
 			doc.font(FONT).fontSize(8.5).fillColor(MUTED).text(label, lx + 12, fy, { width: 64 });
 			doc.moveTo(lx + 78, fy + 9).lineTo(lx + colW - 12, fy + 9).strokeColor(LINE).lineWidth(0.9).stroke();
-			fy += 20;
+			fy += 19;
 		});
 	}
 

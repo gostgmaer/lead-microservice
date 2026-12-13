@@ -3,6 +3,12 @@
  * Connects to DB, starts scheduler, and starts the HTTP server.
  */
 
+import dns from 'node:dns';
+import net from 'node:net';
+dns.setDefaultResultOrder('ipv4first');
+if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === 'function') {
+  net.setDefaultAutoSelectFamilyAttemptTimeout(5000);
+}
 import 'dotenv/config';
 import app from './app.js';
 import { connectDB } from './src/config/db.js';

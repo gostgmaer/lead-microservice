@@ -1000,7 +1000,9 @@ export async function trackProposalView(accessKey) {
 export async function sendContract(leadId, tenantId, { contractUrl, message, attachmentName, ...rest } = {}, sentBy, agentName = '', req = null) {
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: false });
   if (!lead) throw AppError.notFound('Lead not found');
-  if (lead.status !== 'proposal_accepted')
+  const hasAcceptedProposal = Array.isArray(lead.proposals) && lead.proposals.some((p) => p.status === 'accepted');
+  const CONTRACT_ALLOWED = ['proposal_accepted', 'negotiation', 'quotation_sent'];
+  if (!CONTRACT_ALLOWED.includes(lead.status) && !(lead.status === 'invoice_sent' && hasAcceptedProposal))
     throw AppError.unprocessable(`Cannot send contract from status: ${lead.status}`);
   let finalContractUrl = contractUrl;
   if (!finalContractUrl) {
