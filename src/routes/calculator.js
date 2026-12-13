@@ -275,13 +275,26 @@ function buildMaintenancePlan(projectTotal, annualRate, currency) {
   };
 }
 
-function buildServerCosts(tiers) {
-  return tiers.map((t) => ({
-    ...t,
-    yearly:  { min: t.monthly.min * 12,  max: t.monthly.max * 12  },
-    '3year': { min: t.monthly.min * 36,  max: t.monthly.max * 36  },
-    '5year': { min: t.monthly.min * 60,  max: t.monthly.max * 60  },
-  }));
+const SERVER_FX_DIVISOR = { INR: 1, USD: 85, EUR: 92, GBP: 108 };
+
+function buildServerCosts(tiers, currency = 'INR') {
+  const cur = String(currency || 'INR').toUpperCase();
+  const div = SERVER_FX_DIVISOR[cur] || 85;
+  const convert = (val) => {
+    if (div === 1) return val;
+    const raw = val / div;
+    return Math.max(5, Math.round(raw / 5) * 5);
+  };
+  return tiers.map((t) => {
+    const monthly = { min: convert(t.monthly.min), max: convert(t.monthly.max) };
+    return {
+      ...t,
+      monthly,
+      yearly:  { min: monthly.min * 12,  max: monthly.max * 12  },
+      '3year': { min: monthly.min * 36,  max: monthly.max * 36  },
+      '5year': { min: monthly.min * 60,  max: monthly.max * 60  },
+    };
+  });
 }
 
 function buildTotalCostOfOwnership(projectTotal, maintenancePlans, serverTiers) {
@@ -382,7 +395,7 @@ router.post('/estimate', estimateValidation, validateRequest, (req, res, next) =
     // ── Sections ──────────────────────────────────────────────────────────
     const projectBreakdown = buildProjectBreakdown(total, ratios);
     const maintenancePlans = buildMaintenancePlan(total, profile.maintenanceRate, currency);
-    const serverCosts      = buildServerCosts(SERVER_TIERS);
+    const serverCosts      = buildServerCosts(SERVER_TIERS, currency);
     const tco              = buildTotalCostOfOwnership(total, maintenancePlans, serverCosts);
 
     // ── Recommended scenario ───────────────────────────────────────────────

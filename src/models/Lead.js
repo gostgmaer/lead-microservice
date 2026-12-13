@@ -46,7 +46,7 @@ const proposalSchema = new mongoose.Schema({
   documentSha256:  { type: String },
   accessKey:       { type: String, unique: true, sparse: true }, // Secure unguessable token for public viewing
   quotedAmount:    { type: Number },
-  quotedCurrency:  { type: String, default: 'USD' },
+  quotedCurrency:  { type: String, default: 'INR' },
   // Itemized price breakdown (development line items, launch cost, hosting/
   // maintenance figures, term, discount, GST) used to render the PDF at send
   // time. Previously this was transient — only quotedAmount was persisted, so
@@ -77,7 +77,7 @@ const invoiceSchema = new mongoose.Schema({
   invoiceNumber:  { type: String, required: true },
   invoiceUrl:     { type: String, required: true },
   quotedAmount:   { type: Number },
-  quotedCurrency: { type: String, default: 'USD' },
+  quotedCurrency: { type: String, default: 'INR' },
   invoiceStatus:  { type: String, enum: ['unpaid', 'paid', 'partial', 'Unpaid', 'Paid', 'Partial'], default: 'Unpaid' },
   dueDate:        { type: Date },
   sentAt:         { type: Date, default: Date.now },
@@ -221,7 +221,7 @@ const leadSchema = new mongoose.Schema(
     activeProposalVersion:  { type: Number, default: 0 },
     proposalUrl:            { type: String },
     quotedAmount:           { type: Number },
-    quotedCurrency:         { type: String, default: 'USD' },
+    quotedCurrency:         { type: String, default: 'INR' },
     quotedAt:               { type: Date },
     quotedBy:               { type: String },
     proposalSentAt:         { type: Date },
@@ -518,7 +518,7 @@ leadSchema.statics.exportToCSV = async function (tenantId, filters = {}) {
     status: l.status, priority: l.priority, score: l.score,
     budget: l.budget || '', timeline: l.timeline || '', projectType: l.projectType || '',
     source: l.source || '', tags: (l.tags || []).join(';'),
-    quotedAmount: l.quotedAmount || '', quotedCurrency: l.quotedCurrency || 'USD',
+    quotedAmount: l.quotedAmount || '', quotedCurrency: l.quotedCurrency || 'INR',
     pipelineStage: l.pipelineStage || '', createdAt: l.createdAt, updatedAt: l.updatedAt,
   }));
 };

@@ -154,4 +154,21 @@ test('proposalPdf generates valid PDFs with dynamic project profiles, currency w
     });
     assert.ok(Buffer.isBuffer(out) && out.subarray(0, 5).toString('utf8') === '%PDF-', `${dt} must render a valid PDF`);
   }
+
+  // Verify India -> INR vs outside India -> USD inference & USD calculator/PDF baseline scaling
+  const { inferLeadCurrency } = await import('../src/utils/leadRules.js');
+  assert.equal(inferLeadCurrency({ country: 'India', phone: '+919820155440' }), 'INR');
+  assert.equal(inferLeadCurrency({ country: 'United States', phone: '+14155550192' }), 'USD');
+  assert.equal(inferLeadCurrency({ phone: '+91 98111 22334' }), 'INR');
+  assert.equal(inferLeadCurrency({ phone: '+44 20 7946 0958' }), 'USD');
+  assert.equal(inferLeadCurrency({ timezone: 'Asia/Kolkata' }), 'INR');
+  assert.equal(inferLeadCurrency({ timezone: 'America/New_York' }), 'USD');
+
+  const usdDefaults = normalizeProposalData({
+    documentType: 'proposal',
+    currency: 'USD',
+    development: { items: [{ component: 'SaaS Portal', amount: 3000 }] },
+  });
+  assert.equal(usdDefaults.launchTotal, 250);
+  assert.equal(usdDefaults.hostingMonthly, 49);
 });

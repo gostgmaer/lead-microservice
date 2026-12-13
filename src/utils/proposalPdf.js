@@ -437,8 +437,13 @@ function normalizeProposalData(rawInput = {}) {
 		launchItems = [{ item: "Launch, Provisioning & SSL Cutover", amount: num(mergedLaunch.total ?? raw.launchTotal) }];
 	} else if (mergedLaunch.total === 0 || raw.launchTotal === 0) {
 		launchItems = [];
-	} else {
+	} else if (currency === "INR") {
 		launchItems = DEFAULT_LAUNCH_ITEMS.map((i) => ({ ...i }));
+	} else {
+		launchItems = [
+			{ item: "Domain, SSL & Environment Provisioning", amount: 125 },
+			{ item: "Initial Cloud Activation & DNS Cutover", amount: 125 },
+		];
 	}
 	const launchTotal =
 		(mergedLaunch.total ?? raw.launchTotal) != null
@@ -453,18 +458,20 @@ function normalizeProposalData(rawInput = {}) {
 		: raw.monthlyTotal != null
 			? num(raw.monthlyTotal)
 			: null;
+	const defaultHostingMonthly = currency === "INR" ? 1000 : 49;
 	const hostingMonthly = num(
 		mergedHosting.monthly ?? raw.hostingMonthly ?? (explicitFlatMonthly != null ? explicitFlatMonthly : undefined),
-		1000,
+		defaultHostingMonthly,
 	);
 	const hostingYearly = num(mergedHosting.yearly, hostingMonthly * 12);
 	const maintenanceRatePct = explicitFlatMonthly != null && mergedMaint.ratePct == null ? 0 : num(mergedMaint.ratePct, 10);
 	const maintenanceAnnual = num(mergedMaint.annual, Math.round((developmentTotal * maintenanceRatePct) / 100));
 	const maintenanceMonthlyEq = Math.round(maintenanceAnnual / 12);
+	const maintStep = currency === "INR" ? 100 : 10;
 	const maintenanceRoundedMonthly =
 		maintenanceRatePct === 0
 			? 0
-			: num(mergedMaint.roundedMonthly, roundUpTo(maintenanceMonthlyEq, 100));
+			: num(mergedMaint.roundedMonthly, roundUpTo(maintenanceMonthlyEq, maintStep));
 	const monthlyTotal = explicitFlatMonthly != null && raw.hosting?.monthly == null && raw.maintenance?.ratePct == null
 		? explicitFlatMonthly
 		: hostingMonthly + maintenanceRoundedMonthly;

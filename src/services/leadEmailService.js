@@ -222,7 +222,7 @@ export function sendProposalEmail(lead, { documentType = 'proposal', proposalNum
     validUntil: formattedValidUntil,
     companyName: APP_NAME,
     ...(contactEmail ? { contactEmail } : {}),
-    quotedAmount, quotedCurrency: quotedCurrency || lead.quotedCurrency || 'USD', message, attachmentName,
+    quotedAmount, quotedCurrency: quotedCurrency || lead.quotedCurrency || 'INR', message, attachmentName,
   }, lead.tenantId);
 }
 
@@ -231,7 +231,7 @@ export function sendProposalAccepted(lead, agentName) {
     firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
     projectName: lead.subject || 'Your Project',
     quotedAmount: lead.quotedAmount ?? 0,
-    quotedCurrency: lead.quotedCurrency || 'USD',
+    quotedCurrency: lead.quotedCurrency || 'INR',
     agentName: agentName || `${APP_NAME} Team`,
     companyName: APP_NAME,
   }, lead.tenantId);

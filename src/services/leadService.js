@@ -13,7 +13,7 @@ import { uploadFile } from '../utils/storage.js';
 import logger from '../utils/logger.js';
 import { blindIndex } from '../utils/encryption.js';
 import {
-  buildSearchConditions, VALID_TRANSITIONS, isValidTransition, DUPLICATE_WINDOW_MS, submissionFingerprint, followUpBucket, nextPendingDue, validateQualification,
+  buildSearchConditions, VALID_TRANSITIONS, isValidTransition, DUPLICATE_WINDOW_MS, submissionFingerprint, followUpBucket, nextPendingDue, validateQualification, inferLeadCurrency,
 } from '../utils/leadRules.js';
 import { createNotification } from './notificationService.js';
 
@@ -257,7 +257,7 @@ function looksLikeMimeInjection(...fields) {
 // notes, follow-ups, activity, tags, deletion flags...) is controlled by the server.
 const PUBLIC_LEAD_FIELDS = [
   'firstName', 'lastName', 'email', 'phone', 'company', 'jobTitle', 'website', 'linkedIn', 'country', 'city', 'timezone',
-  'subject', 'message', 'projectType', 'budget', 'requestedBudgetAmount', 'timeline', 'requirements', 'category',
+  'subject', 'message', 'projectType', 'budget', 'requestedBudgetAmount', 'quotedCurrency', 'timeline', 'requirements', 'category',
   'preferredContactMethod', 'preferredContactTime', 'gdprConsent', 'marketingConsent', 'brand', 'customFields',
   'utmSource', 'utmMedium', 'utmCampaign', 'utmContent', 'utmTerm', 'landingPage', 'referrer', 'medium', 'campaign',
   'referralSource',
@@ -289,8 +289,10 @@ export async function createLead(data, tenantId, meta = {}) {
     (data.website_url && data.website_url.trim().length > 0) ||
     looksLikeMimeInjection(data.message, data.subject)
   );
+  const resolvedCurrency = inferLeadCurrency(data, 'INR');
   const lead = new Lead({
     ...pickPublicFields(data),
+    quotedCurrency: resolvedCurrency,
     tenantId,
     ipAddress,
     userAgent,
@@ -573,6 +575,7 @@ export async function sendProposal(leadId, tenantId, proposalData, sentBy, agent
 
   const accessKey = crypto.randomUUID();
 
+  const resolvedCurrency = proposalData.quotedCurrency || proposalData.currency || lead.quotedCurrency || inferLeadCurrency(lead, 'INR');
   lead.proposals.push({
     version,
     proposalNumber,
@@ -580,7 +583,7 @@ export async function sendProposal(leadId, tenantId, proposalData, sentBy, agent
     proposalUrl,
     accessKey,
     quotedAmount: proposalData.quotedAmount,
-    quotedCurrency: proposalData.quotedCurrency || 'USD',
+    quotedCurrency: resolvedCurrency,
     breakdown: proposalData.breakdown,
     validUntil: proposalData.validUntil,
     sentAt: new Date(),
@@ -592,7 +595,7 @@ export async function sendProposal(leadId, tenantId, proposalData, sentBy, agent
   lead.activeProposalVersion = version;
   lead.proposalUrl = proposalUrl;
   lead.quotedAmount = proposalData.quotedAmount;
-  lead.quotedCurrency = proposalData.quotedCurrency || 'USD';
+  lead.quotedCurrency = resolvedCurrency;
   lead.quotedAt = new Date();
   lead.quotedBy = sentBy;
   lead.proposalSentAt = new Date();
@@ -607,7 +610,7 @@ export async function sendProposal(leadId, tenantId, proposalData, sentBy, agent
     proposalUrl: `${config.dashboard.url}/proposal/view/${accessKey}`,
     pdfUrl: _ensurePublicUrl(proposalUrl),
     quotedAmount: proposalData.quotedAmount,
-    quotedCurrency: proposalData.quotedCurrency || 'USD',
+    quotedCurrency: resolvedCurrency,
     validUntil: proposalData.validUntil,
     message: proposalData.message,
     attachmentName: proposalData.attachmentName,
@@ -634,7 +637,7 @@ export async function resendProposal(leadId, tenantId, messageOverride, sentBy, 
     proposalUrl: trackingUrl,
     pdfUrl: _ensurePublicUrl(activeEntry.proposalUrl),
     quotedAmount: activeEntry.quotedAmount,
-    quotedCurrency: activeEntry.quotedCurrency || 'USD',
+    quotedCurrency: activeEntry.quotedCurrency || lead.quotedCurrency || inferLeadCurrency(lead, 'INR'),
     validUntil: activeEntry.validUntil,
     message: messageOverride || activeEntry.message,
     attachmentName: activeEntry.attachmentName,
@@ -665,6 +668,7 @@ export async function reviseProposal(leadId, tenantId, data, revisedBy, agentNam
 
   const accessKey = crypto.randomUUID();
 
+  const revisedCurrency = data.quotedCurrency || data.currency || lead.quotedCurrency || inferLeadCurrency(lead, 'INR');
   lead.proposals.push({
     version,
     proposalNumber,
@@ -672,7 +676,7 @@ export async function reviseProposal(leadId, tenantId, data, revisedBy, agentNam
     proposalUrl,
     accessKey,
     quotedAmount: data.quotedAmount,
-    quotedCurrency: data.quotedCurrency || 'USD',
+    quotedCurrency: revisedCurrency,
     breakdown: data.breakdown,
     validUntil: data.validUntil,
     sentAt: new Date(),
@@ -686,7 +690,7 @@ export async function reviseProposal(leadId, tenantId, data, revisedBy, agentNam
   lead.activeProposalVersion = version;
   lead.proposalUrl = proposalUrl;
   lead.quotedAmount = data.quotedAmount || lead.quotedAmount;
-  lead.quotedCurrency = data.quotedCurrency || lead.quotedCurrency;
+  lead.quotedCurrency = revisedCurrency;
   lead.quotedAt = new Date();
   lead.proposalSentAt = new Date();
   lead.proposalExpiresAt = data.validUntil;
@@ -703,7 +707,7 @@ export async function reviseProposal(leadId, tenantId, data, revisedBy, agentNam
     proposalUrl: `${config.dashboard.url}/proposal/view/${accessKey}`,
     pdfUrl: _ensurePublicUrl(proposalUrl),
     quotedAmount: data.quotedAmount,
-    quotedCurrency: data.quotedCurrency || 'USD',
+    quotedCurrency: revisedCurrency,
     validUntil: data.validUntil,
     message: `[Revised] ${data.revisionNote}`,
     attachmentName: data.attachmentName,
@@ -759,7 +763,7 @@ export async function getPublicProposalInfo(accessKey) {
     canAct,
     isExpired,
     quotedAmount: entry.quotedAmount,
-    quotedCurrency: entry.quotedCurrency || lead.quotedCurrency || 'USD',
+    quotedCurrency: entry.quotedCurrency || lead.quotedCurrency || inferLeadCurrency(lead, 'INR'),
     validUntil: entry.validUntil,
     sentAt: entry.sentAt,
     viewedAt: entry.viewedAt,
@@ -850,7 +854,7 @@ export async function clientAcceptProposal(accessKey, { ip, userAgent, signature
       projectName: breakdown.projectName || lead.projectName || lead.subject || 'Project Proposal',
       projectType: lead.projectType || 'webapp',
       quotedAmount: entry.quotedAmount,
-      currency: entry.quotedCurrency || breakdown.currency || 'USD',
+      currency: entry.quotedCurrency || breakdown.currency || lead.quotedCurrency || inferLeadCurrency(lead, 'INR'),
       validUntil: entry.validUntil,
       signatureCertificate: {
         signerName: cleanSignature,
@@ -926,12 +930,13 @@ export async function sendInvoice(leadId, tenantId, invoiceData, sentBy, agentNa
     );
   }
 
+  const invCurrency = invoiceData.quotedCurrency || lead.quotedCurrency || inferLeadCurrency(lead, 'INR');
   lead.invoices.push({
     version,
     invoiceNumber,
     invoiceUrl,
     quotedAmount: invoiceData.quotedAmount,
-    quotedCurrency: invoiceData.quotedCurrency || lead.quotedCurrency || 'USD',
+    quotedCurrency: invCurrency,
     invoiceStatus: invoiceData.invoiceStatus || 'Unpaid',
     dueDate: invoiceData.validUntil,
     sentAt: new Date(),
@@ -945,10 +950,10 @@ export async function sendInvoice(leadId, tenantId, invoiceData, sentBy, agentNa
   lead.invoiceSentAt = new Date();
 
   if (isValidTransition(lead.status, 'invoice_sent')) {
-    await updateLeadStatus(lead, 'invoice_sent', `Invoice ${invoiceNumber} issued (${invoiceData.quotedCurrency || lead.quotedCurrency || 'USD'} ${invoiceData.quotedAmount ?? 0})`, sentBy, agentName);
+    await updateLeadStatus(lead, 'invoice_sent', `Invoice ${invoiceNumber} issued (${invCurrency} ${invoiceData.quotedAmount ?? 0})`, sentBy, agentName);
   } else {
     lead.notes.push({
-      content: `Invoice ${invoiceNumber} issued (${invoiceData.quotedCurrency || lead.quotedCurrency || 'USD'} ${invoiceData.quotedAmount ?? 0})`,
+      content: `Invoice ${invoiceNumber} issued (${invCurrency} ${invoiceData.quotedAmount ?? 0})`,
       isInternal: true,
       createdAt: new Date(),
       createdBy: sentBy,
@@ -963,7 +968,7 @@ export async function sendInvoice(leadId, tenantId, invoiceData, sentBy, agentNa
     proposalUrl: publicInvoiceUrl,
     pdfUrl: publicInvoiceUrl,
     quotedAmount: invoiceData.quotedAmount,
-    quotedCurrency: invoiceData.quotedCurrency || lead.quotedCurrency || 'USD',
+    quotedCurrency: invCurrency,
     validUntil: invoiceData.validUntil,
     message: invoiceData.message || `Please find your formal invoice ${invoiceNumber} attached for review.`,
     attachmentName: invoiceData.attachmentName,
@@ -1023,7 +1028,7 @@ export async function sendContract(leadId, tenantId, { contractUrl, message, att
         },
         projectName: activeProposal.breakdown?.projectName || lead.projectName || lead.subject,
         quotedAmount: activeProposal.quotedAmount ?? lead.quotedAmount,
-        quotedCurrency: activeProposal.quotedCurrency || lead.quotedCurrency || 'USD',
+        quotedCurrency: activeProposal.quotedCurrency || lead.quotedCurrency || inferLeadCurrency(lead, 'INR'),
       },
       lead.leadNumber,
       req,

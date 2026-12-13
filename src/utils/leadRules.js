@@ -174,3 +174,37 @@ export function canAccessLeads({ kind, permissions = [], roles = [] }) {
   if (roles.some((r) => LEAD_STAFF_ROLES.includes(r))) return true;
   return kind === 'read' && roles.some((r) => LEAD_READONLY_ROLES.includes(r));
 }
+
+// ─── Region -> Currency resolution (India -> INR, Outside India -> USD) ──────
+const INDIA_COUNTRY_RE = /^(in|ind|india|bharat)$/i;
+const INDIA_TZ_RE = /^Asia\/(Kolkata|Calcutta)$/i;
+
+/**
+ * Resolves the commercial currency for a lead/enquiry:
+ * - Preserves an explicit 3-letter currency if provided.
+ * - Country = India / IN, timezone = Asia/Kolkata|Calcutta, or phone +91 -> "INR".
+ * - Explicit foreign country, non-India timezone, or non-+91 international E.164 phone -> "USD".
+ * - Otherwise returns `fallback` (default "INR").
+ */
+export function inferLeadCurrency(data = {}, fallback = 'INR') {
+  const explicit = String(data?.quotedCurrency || data?.currency || '').trim().toUpperCase();
+  if (/^[A-Z]{3}$/.test(explicit)) return explicit;
+
+  const country = String(data?.country || data?.customFields?.country || '').trim();
+  const timezone = String(data?.timezone || '').trim();
+  const phone = String(data?.phone || '').trim().replace(/[\s()-]/g, '');
+
+  if (country) {
+    return INDIA_COUNTRY_RE.test(country) ? 'INR' : 'USD';
+  }
+  if (phone.startsWith('+91') || /^91\d{10}$/.test(phone)) {
+    return 'INR';
+  }
+  if (/^\+(?!91)\d{6,}/.test(phone)) {
+    return 'USD';
+  }
+  if (timezone) {
+    return INDIA_TZ_RE.test(timezone) ? 'INR' : 'USD';
+  }
+  return fallback;
+}
