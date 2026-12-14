@@ -644,6 +644,17 @@ function createRenderer(doc, ctx) {
 		doc.y += 4;
 		doc.fillColor(INK);
 	};
+	const measurePara = (text, opts = {}) => {
+		const fontName = opts.bold ? FONT_BOLD : FONT;
+		const fontSize = opts.fontSize || 10;
+		const lineGap = opts.lineGap ?? 2.5;
+		return doc.font(fontName).fontSize(fontSize).heightOfString(String(text || ""), { width: cw, lineGap }) + 10;
+	};
+	const measureBullets = (items) => {
+		const w = cw - 14;
+		doc.font(FONT).fontSize(9.5);
+		return items.reduce((sum, it) => sum + doc.heightOfString(it, { width: w, lineGap: 2 }) + 4, 0) + 8;
+	};
 	const para = (text, opts = {}) => {
 		const fontName = opts.bold ? FONT_BOLD : FONT;
 		const fontSize = opts.fontSize || 10;
@@ -665,7 +676,11 @@ function createRenderer(doc, ctx) {
 		});
 		doc.moveDown(0.35);
 	};
-	const bullets = (items) => {
+	const bullets = (items, { allowSplit = false } = {}) => {
+		if (!allowSplit) {
+			const totalH = measureBullets(items);
+			if (totalH <= printableH - 20) ensure(totalH);
+		}
 		items.forEach((it) => {
 			const w = cw - 14;
 			doc.font(FONT).fontSize(9.5);
@@ -695,8 +710,18 @@ function createRenderer(doc, ctx) {
 		const heights = cols.map((c, i) => doc.heightOfString(String(cells[i] ?? ""), { width: c.w - 12 }));
 		return Math.max(15, ...heights) + 8;
 	};
-	const table = (cols, rows, { totalRow, gapBefore = 0 } = {}) => {
+	const measureTable = (cols, rows, { totalRow, gapBefore = 0 } = {}) => {
+		const rowsH = rows.reduce((sum, row) => sum + measureRowHeight(cols, row, false), 0);
+		const totalH = totalRow ? measureRowHeight(cols, totalRow, true) : 0;
+		return (atPageTop() ? 0 : gapBefore) + 20 + rowsH + totalH + 10;
+	};
+	const table = (cols, rows, { totalRow, gapBefore = 0, allowSplit = false } = {}) => {
 		const totalW = cols.reduce((s, c) => s + c.w, 0);
+		const fullH = measureTable(cols, rows, { totalRow, gapBefore });
+		if (!allowSplit && fullH <= printableH - 12) {
+			// Keep compact/standard tables intact on one page instead of splitting mid-table
+			ensure(fullH);
+		}
 		if (gapBefore > 0 && !atPageTop()) doc.y += gapBefore;
 
 		const firstRowH = rows.length
@@ -787,7 +812,7 @@ function createRenderer(doc, ctx) {
 		col(left + colW + colGap, toTitle, toLines);
 		doc.y = Math.max(leftEnd, doc.y) + 10;
 	};
-	return { ensure, atPageTop, addCleanPage, sectionTitle, subhead, para, bullets, kv, table, totalBox, parties };
+	return { ensure, atPageTop, addCleanPage, printableH, measurePara, measureBullets, measureTable, sectionTitle, subhead, para, bullets, kv, table, totalBox, parties };
 }
 
 /**
@@ -952,39 +977,58 @@ function renderSignatureCertificate(doc, r, d, ctx) {
 function renderContractTerms(doc, r, d, ctx, sectionNo, titleText = "Commercial & Legal Terms") {
 	const m = d.money;
 	const ms = d.milestones;
-	r.sectionTitle(sectionNo, titleText, { minBody: 96 });
-	r.subhead("Payment Schedule", { minBody: 72 });
-	r.bullets([
-		`${ms.advPct}% Advance (${m(ms.advanceAmount)}) upon execution to initiate project kickoff`,
-		`${ms.desPct}% Architecture & Design Milestone (${m(ms.designAmount)}) upon prototype / core build approval`,
-		`${ms.launchPct}% Final Handover Milestone (${m(ms.launchAmount)}) prior to production deployment & IP release`,
-		...(d.launchTotal > 0 ? [`Includes one-time setup / launch infrastructure fees (${m(d.launchTotal)}) in project total above`] : []),
-		...(d.monthlyTotal > 0 ? [`Optional managed hosting & maintenance (${m(d.monthlyTotal)}/mo) billed monthly in advance post-launch`] : []),
-	]);
-	r.subhead("Taxation");
-	r.bullets([
-		d.gstRate > 0
-			? `GST @ ${d.gstRate}% (${m(d.gstAmount)} on one-time taxable scope of ${m(d.taxable)}) is itemized on statutory tax invoices.`
-			: "No GST is charged on this document where supplier is exempt or transaction is zero-rated; applicable statutory taxes will be itemized if due.",
-	]);
-	r.subhead("Intellectual Property & Ownership");
-	r.bullets([
-		"Upon receipt of full development payment, ownership of custom code, configurations, and deliverables transfers to the Client.",
-		"Pre-existing libraries, open-source packages, and third-party SaaS/LLM APIs remain subject to their respective licenses.",
-		"The Service Provider may reference the engagement in its portfolio unless restricted by written NDA.",
-	]);
-	r.subhead("Cancellation & Change Control");
-	r.bullets([
-		"Cancellations prior to kickoff incur a 15% administrative and discovery allocation fee against any advance.",
-		"Once sprint work has commenced, completed milestones and third-party infrastructure fees remain payable and non-refundable.",
-		"Additions outside the agreed scope will be estimated and approved via written revision or change request.",
-	]);
-	r.subhead("Confidentiality, Liability & Governing Law");
-	r.bullets([
-		"Both parties agree to keep non-public technical architecture, credentials, and commercial pricing confidential.",
-		"Total aggregate liability of the Service Provider shall not exceed total development fees paid under this engagement.",
-		`Governed by the laws of ${d.agency.country}; disputes subject to competent courts in ${d.agency.city}.`,
-	]);
+	const groups = [
+		[
+			"Payment Schedule",
+			[
+				`${ms.advPct}% Advance (${m(ms.advanceAmount)}) upon execution to initiate project kickoff`,
+				`${ms.desPct}% Architecture & Design Milestone (${m(ms.designAmount)}) upon prototype / core build approval`,
+				`${ms.launchPct}% Final Handover Milestone (${m(ms.launchAmount)}) prior to production deployment & IP release`,
+				...(d.launchTotal > 0 ? [`Includes one-time setup / launch infrastructure fees (${m(d.launchTotal)}) in project total above`] : []),
+				...(d.monthlyTotal > 0 ? [`Optional managed hosting & maintenance (${m(d.monthlyTotal)}/mo) billed monthly in advance post-launch`] : []),
+			],
+		],
+		[
+			"Taxation",
+			[
+				d.gstRate > 0
+					? `GST @ ${d.gstRate}% (${m(d.gstAmount)} on one-time taxable scope of ${m(d.taxable)}) is itemized on statutory tax invoices.`
+					: "No GST is charged on this document where supplier is exempt or transaction is zero-rated; applicable statutory taxes will be itemized if due.",
+			],
+		],
+		[
+			"Intellectual Property & Ownership",
+			[
+				"Upon receipt of full development payment, ownership of custom code, configurations, and deliverables transfers to the Client.",
+				"Pre-existing libraries, open-source packages, and third-party SaaS/LLM APIs remain subject to their respective licenses.",
+				"The Service Provider may reference the engagement in its portfolio unless restricted by written NDA.",
+			],
+		],
+		[
+			"Cancellation & Change Control",
+			[
+				"Cancellations prior to kickoff incur a 15% administrative and discovery allocation fee against any advance.",
+				"Once sprint work has commenced, completed milestones and third-party infrastructure fees remain payable and non-refundable.",
+				"Additions outside the agreed scope will be estimated and approved via written revision or change request.",
+			],
+		],
+		[
+			"Confidentiality, Liability & Governing Law",
+			[
+				"Both parties agree to keep non-public technical architecture, credentials, and commercial pricing confidential.",
+				"Total aggregate liability of the Service Provider shall not exceed total development fees paid under this engagement.",
+				`Governed by the laws of ${d.agency.country}; disputes subject to competent courts in ${d.agency.city}.`,
+			],
+		],
+	];
+	const totalTermsH = groups.reduce((sum, [, items]) => sum + 28 + r.measureBullets(items), 0);
+	r.sectionTitle(sectionNo, titleText, {
+		minBody: totalTermsH <= r.printableH - 60 ? totalTermsH : 28 + r.measureBullets(groups[0][1]),
+	});
+	groups.forEach(([heading, items]) => {
+		r.subhead(heading, { minBody: r.measureBullets(items) });
+		r.bullets(items);
+	});
 }
 
 /**
@@ -1172,43 +1216,57 @@ function renderProposal(doc, r, d, ctx) {
 	doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(`${d.agency.title}, ${d.agency.name}\n${d.agency.email}`, left, doc.y + 2);
 	doc.y += 14;
 
-	r.sectionTitle(2, "Project Scope & Deliverables");
+	const sec2BodyH =
+		54 +
+		(d.projectSummary ? 26 + r.measurePara(d.projectSummary) : 0) +
+		26 +
+		r.measureBullets(d.overviewIncludes);
+	r.sectionTitle(2, "Project Scope & Deliverables", {
+		minBody: sec2BodyH <= r.printableH - 60 ? sec2BodyH : 110,
+	});
 	r.kv("Project Category:", d.projectTypeLabel);
 	r.kv("Estimated Timeline:", d.timeline);
 	r.kv("Deliverable Scope:", d.pages);
 	if (d.projectSummary) {
-		r.subhead("Requirements Brief");
+		r.subhead("Requirements Brief", { minBody: r.measurePara(d.projectSummary) });
 		r.para(d.projectSummary);
 	}
-	r.subhead("Key Included Deliverables");
+	r.subhead("Key Included Deliverables", { minBody: r.measureBullets(d.overviewIncludes) });
 	r.bullets(d.overviewIncludes);
 
-	r.sectionTitle(3, "Development Investment");
-	r.table(
-		[{ label: "Component", w: cw * 0.3 }, { label: "Description", w: cw * 0.45 }, { label: "Amount", w: cw * 0.25, align: "right" }],
-		d.devItems.map((i) => [i.component, i.description || "—", m(i.amount)]),
-		{ totalRow: ["Total Development Cost", "", m(d.developmentTotal)] },
-	);
+	const devCols = [{ label: "Component", w: cw * 0.3 }, { label: "Description", w: cw * 0.45 }, { label: "Amount", w: cw * 0.25, align: "right" }];
+	const devRows = d.devItems.map((i) => [i.component, i.description || "—", m(i.amount)]);
+	const devTotalRow = ["Total Development Cost", "", m(d.developmentTotal)];
+	const devTableH = r.measureTable(devCols, devRows, { totalRow: devTotalRow });
+	r.sectionTitle(3, "Development Investment", {
+		minBody: devTableH <= r.printableH - 60 ? devTableH : 84,
+	});
+	r.table(devCols, devRows, { totalRow: devTotalRow });
 
-	r.sectionTitle(4, "Launch & Infrastructure Setup");
-	if (d.launchItems.length > 0 || d.launchTotal > 0) {
-		r.table(
-			[{ label: "Setup Item", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
-			(d.launchItems.length ? d.launchItems : [{ item: "Provisioning & Deployment Setup", amount: d.launchTotal }]).map((i) => [i.item, m(i.amount)]),
-			{ totalRow: ["Total Setup Cost", m(d.launchTotal)] },
-		);
+	const launchCols = [{ label: "Setup Item", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }];
+	const launchRows = (d.launchItems.length ? d.launchItems : [{ item: "Provisioning & Deployment Setup", amount: d.launchTotal }]).map((i) => [i.item, m(i.amount)]);
+	const launchTotalRow = ["Total Setup Cost", m(d.launchTotal)];
+	const launchHasTable = d.launchItems.length > 0 || d.launchTotal > 0;
+	const launchH = launchHasTable ? r.measureTable(launchCols, launchRows, { totalRow: launchTotalRow }) : 30;
+	r.sectionTitle(4, "Launch & Infrastructure Setup", {
+		minBody: launchH <= r.printableH - 60 ? launchH : 84,
+	});
+	if (launchHasTable) {
+		r.table(launchCols, launchRows, { totalRow: launchTotalRow });
 	} else {
 		r.para(`No separate setup charge included (${m(0)}).`);
 	}
 
-	r.sectionTitle(5, "Managed Hosting & Maintenance");
+	const sec5BodyH = 22 + r.measureBullets(d.hostingIncludes) + 22 + r.measureBullets(d.maintenanceIncludes) + 60;
+	r.sectionTitle(5, "Managed Hosting & Maintenance", {
+		minBody: sec5BodyH <= r.printableH - 60 ? sec5BodyH : 120,
+	});
 	r.kv("Hosting Plan:", `${m(d.hostingMonthly)} / month (${m(d.hostingYearly)} / year)`);
 	r.bullets(d.hostingIncludes);
 	r.kv(`Annual Maintenance (${d.maintenanceRatePct}%):`, `${m(d.maintenanceAnnual)} / year (~${m(d.maintenanceRoundedMonthly)} / month billed)`);
 	r.bullets(d.maintenanceIncludes);
 	r.totalBox("Combined Monthly Hosting & Maintenance", d.monthlyTotal);
 
-	r.sectionTitle(6, `Commercial Pricing & ${d.termYears}-Year TCO`);
 	const summaryRows = [
 		["A. Development Investment (One-Time)", m(d.developmentTotal)],
 		["A. Launch & Infrastructure Setup (One-Time)", m(d.launchTotal)],
@@ -1219,18 +1277,21 @@ function renderProposal(doc, r, d, ctx) {
 	if (d.monthlyTotal > 0) {
 		summaryRows.push([`B. Optional Managed Support (${d.termMonths} mos × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)]);
 	}
-	r.table(
-		[{ label: "Investment Component", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }],
-		summaryRows,
-		{ totalRow: [`${d.termYears}-Year Total Cost of Ownership (TCO)`, m(d.proposalSubtotal)] },
-	);
+	const sumCols = [{ label: "Investment Component", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }];
+	const sumTotalRow = [`${d.termYears}-Year Total Cost of Ownership (TCO)`, m(d.proposalSubtotal)];
+	const sumTableH = r.measureTable(sumCols, summaryRows, { totalRow: sumTotalRow });
+	r.sectionTitle(6, `Commercial Pricing & ${d.termYears}-Year TCO`, {
+		minBody: sumTableH <= r.printableH - 60 ? sumTableH : 96,
+	});
+	r.table(sumCols, summaryRows, { totalRow: sumTotalRow });
 
-	r.sectionTitle(7, "Service Level Agreement (SLA)");
-	r.bullets([
+	const slaBullets = [
 		"99.5% target application uptime, excluding scheduled maintenance windows and upstream cloud/API outages.",
 		"Standard support requests acknowledged within 24 business hours.",
 		"Production outages / P1 defects prioritized within 4–12 business hours.",
-	]);
+	];
+	r.sectionTitle(7, "Service Level Agreement (SLA)", { minBody: r.measureBullets(slaBullets) });
+	r.bullets(slaBullets);
 
 	renderContractTerms(doc, r, d, ctx, 8);
 
@@ -1259,23 +1320,28 @@ function billingSummary(doc, r, d, ctx, { totalLabel = "Grand Total", color = AC
 	r.totalBox(totalLabel, d.grandTotal, color, subText);
 }
 
-function lineItemsTable(doc, r, d, ctx) {
+function lineItemsTable(doc, r, d, ctx, sectionTitleText = null) {
 	const { cw } = ctx;
 	const m = d.money;
-	r.table(
-		[
-			{ label: "Item & Scope", w: cw * 0.44 },
-			{ label: "Qty", w: cw * 0.1, align: "right" },
-			{ label: "Unit Price", w: cw * 0.23, align: "right" },
-			{ label: "Total", w: cw * 0.23, align: "right" },
-		],
-		d.lineItems.map((i) => [
-			i.description ? `${i.item}\n${i.description}` : i.item,
-			String(i.qty),
-			m(i.unitPrice),
-			m(i.total),
-		]),
-	);
+	const cols = [
+		{ label: "Item & Scope", w: cw * 0.44 },
+		{ label: "Qty", w: cw * 0.1, align: "right" },
+		{ label: "Unit Price", w: cw * 0.23, align: "right" },
+		{ label: "Total", w: cw * 0.23, align: "right" },
+	];
+	const rows = d.lineItems.map((i) => [
+		i.description ? `${i.item}\n${i.description}` : i.item,
+		String(i.qty),
+		m(i.unitPrice),
+		m(i.total),
+	]);
+	if (sectionTitleText) {
+		const tableH = r.measureTable(cols, rows);
+		r.sectionTitle(null, sectionTitleText, {
+			minBody: tableH <= r.printableH - 60 ? tableH : 96,
+		});
+	}
+	r.table(cols, rows);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1310,17 +1376,20 @@ function renderQuotation(doc, r, d, ctx) {
 	r.kv("Project:", `${d.projectTitle} (${d.projectTypeLabel})`);
 	r.kv("Estimated Timeline:", d.timeline);
 	r.kv("Valid Until:", `${formatDate(d.dueDate)} (${d.validityDays} days)`);
-	r.sectionTitle(null, "Quotation Line Items");
-	lineItemsTable(doc, r, d, ctx);
+	lineItemsTable(doc, r, d, ctx, "Quotation Line Items");
 	billingSummary(doc, r, d, ctx, { totalLabel: "Grand Total" });
-	r.sectionTitle(null, "Commercial Terms & Milestones");
-	r.bullets([
+	const qTerms = [
 		`Payment Milestones: ${ms.advPct}% advance (${m(ms.advanceAmount)}) · ${ms.desPct}% design/milestone (${m(ms.designAmount)}) · ${ms.launchPct}% launch (${m(ms.launchAmount)})`,
 		d.gstRate > 0 ? `GST @ ${d.gstRate}% (${m(d.gstAmount)}) included in Grand Total above.` : "No GST applied on this quotation (unregistered / zero-rated).",
 		`Valid for ${d.validityDays} calendar days from ${formatDate(d.issueDate)}.`,
-	]);
+	];
+	const qTermsH = r.measureBullets(qTerms) + (d.notes ? 26 + r.measurePara(d.notes) : 0);
+	r.sectionTitle(null, "Commercial Terms & Milestones", {
+		minBody: qTermsH <= r.printableH - 60 ? qTermsH : r.measureBullets(qTerms),
+	});
+	r.bullets(qTerms);
 	if (d.notes) {
-		r.subhead("Special Notes");
+		r.subhead("Special Notes", { minBody: r.measurePara(d.notes) });
 		r.para(d.notes);
 	}
 	doc.moveDown(0.2);
@@ -1375,25 +1444,31 @@ function renderInvoice(doc, r, d, ctx) {
 	r.kv("Invoice Date:", formatDate(d.issueDate), { labelWidth: cw * 0.24 });
 	r.kv("Payment Due Date:", formatDate(d.dueDate), { labelWidth: cw * 0.24 });
 	r.kv("Engagement:", `${d.projectTitle} (${d.projectTypeLabel})`, { labelWidth: cw * 0.24 });
-	r.sectionTitle(null, "Billed Services");
-	lineItemsTable(doc, r, d, ctx);
+	lineItemsTable(doc, r, d, ctx, "Billed Services");
 	billingSummary(doc, r, d, ctx, { totalLabel: "Total Amount Due", color: GREEN });
-	r.sectionTitle(null, "Payment Instructions & Tax Notes");
-	if (d.agency.bank || d.agency.upiId) {
-		if (d.agency.bank) r.para(d.agency.bank);
-		if (d.agency.upiId) r.para(`UPI ID: ${d.agency.upiId}`, { bold: true });
-	} else {
-		r.para(`Remit via Bank Transfer / UPI using Invoice Reference "${d.documentNumber}" (details available via ${d.agency.email}).`);
-	}
-	r.bullets([
+	const invBullets = [
 		`Please complete payment of ${m(d.grandTotal)} by ${formatDate(d.dueDate)}.`,
 		d.gstRate > 0
 			? `Tax Notice: Taxable value ${m(d.taxable)} + ${d.gstRate}% GST (${m(d.gstAmount)}).`
 			: "Tax Notice: No GST charged (supplier unregistered / zero-rated export of services).",
 		"Late payments exceeding 7 days past due date may pause scheduled sprint/hosting support.",
-	]);
+	];
+	const bankPara = d.agency.bank || d.agency.upiId
+		? [d.agency.bank, d.agency.upiId ? `UPI ID: ${d.agency.upiId}` : ""].filter(Boolean).join("\n")
+		: `Remit via Bank Transfer / UPI using Invoice Reference "${d.documentNumber}" (details available via ${d.agency.email}).`;
+	const payInstH = r.measurePara(bankPara) + r.measureBullets(invBullets) + (d.notes ? 26 + r.measurePara(d.notes) : 0);
+	r.sectionTitle(null, "Payment Instructions & Tax Notes", {
+		minBody: payInstH <= r.printableH - 60 ? payInstH : r.measurePara(bankPara) + 64,
+	});
+	if (d.agency.bank || d.agency.upiId) {
+		if (d.agency.bank) r.para(d.agency.bank);
+		if (d.agency.upiId) r.para(`UPI ID: ${d.agency.upiId}`, { bold: true });
+	} else {
+		r.para(bankPara);
+	}
+	r.bullets(invBullets);
 	if (d.notes) {
-		r.subhead("Remittance Notes");
+		r.subhead("Remittance Notes", { minBody: r.measurePara(d.notes) });
 		r.para(d.notes);
 	}
 
@@ -1434,14 +1509,21 @@ function renderContract(doc, r, d, ctx) {
 		"Client",
 		[d.company, d.clientName, d.clientEmail, d.clientPhone, d.clientAddress],
 	);
-	r.sectionTitle(null, "1. Engagement & Scope");
+	const scopeIntro = `Service Provider agrees to engineer and deliver "${d.projectTitle}" under Reference ${d.documentNumber} in accordance with the following deliverables:`;
+	const sec1BodyH =
+		36 +
+		r.measurePara(scopeIntro) +
+		(d.projectSummary ? r.measurePara(d.projectSummary) : 0) +
+		r.measureBullets(d.overviewIncludes);
+	r.sectionTitle(null, "1. Engagement & Scope", {
+		minBody: sec1BodyH <= r.printableH - 60 ? sec1BodyH : 110,
+	});
 	r.kv("Solution Category:", d.projectTypeLabel);
 	r.kv("Delivery Schedule:", d.timeline);
-	r.para(`Service Provider agrees to engineer and deliver "${d.projectTitle}" under Reference ${d.documentNumber} in accordance with the following deliverables:`);
+	r.para(scopeIntro);
 	if (d.projectSummary) r.para(d.projectSummary);
 	r.bullets(d.overviewIncludes);
 
-	r.sectionTitle(null, "2. Commercial Summary");
 	const contractRows = [
 		["A. Development Investment (One-Time)", m(d.developmentTotal)],
 		["A. Launch & Infrastructure Setup (One-Time)", m(d.launchTotal)],
@@ -1452,16 +1534,18 @@ function renderContract(doc, r, d, ctx) {
 	if (d.monthlyTotal > 0) {
 		contractRows.push([`B. Optional Managed Hosting & Maintenance (${d.termMonths} mos × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)]);
 	}
-	r.table(
-		[{ label: "Item", w: d.agency ? ctx.cw * 0.7 : 340 }, { label: "Amount", w: ctx.cw * 0.3, align: "right" }],
-		contractRows,
-		{ totalRow: [`${d.termYears}-Year Total Commitment (${d.gstRate > 0 ? "Incl. Initial Tax" : "Excl. Applicable Taxes"})`, m(d.proposalSubtotal)] },
-	);
+	const contractCols = [{ label: "Item", w: d.agency ? ctx.cw * 0.7 : 340 }, { label: "Amount", w: ctx.cw * 0.3, align: "right" }];
+	const contractTotalRow = [`${d.termYears}-Year Total Commitment (${d.gstRate > 0 ? "Incl. Initial Tax" : "Excl. Applicable Taxes"})`, m(d.proposalSubtotal)];
+	const contractTableH = r.measureTable(contractCols, contractRows, { totalRow: contractTotalRow });
+	r.sectionTitle(null, "2. Commercial Summary", {
+		minBody: contractTableH <= r.printableH - 60 ? contractTableH : 96,
+	});
+	r.table(contractCols, contractRows, { totalRow: contractTotalRow });
 
 	renderContractTerms(doc, r, d, ctx, null, "3. Commercial & Legal Terms");
 
 	if (d.notes) {
-		r.sectionTitle(null, "4. Additional Notes & Special Terms");
+		r.sectionTitle(null, "4. Additional Notes & Special Terms", { minBody: Math.min(r.measurePara(d.notes), r.printableH - 60) });
 		r.para(d.notes);
 	}
 
