@@ -1335,13 +1335,18 @@ function lineItemsTable(doc, r, d, ctx, sectionTitleText = null) {
 		m(i.unitPrice),
 		m(i.total),
 	]);
+	const tableH = r.measureTable(cols, rows);
+	// On Quotation / Invoice Page 1, allow a tall line-item table (>= 6 rows) to start cleanly on Page 1
+	// if >= 3 rows fit, continuing onto Page 2 with repeated column headers instead of leaving Page 1 half-empty
+	const bottomLimit = doc.page.height - doc.page.margins.bottom - 6;
+	const remainingH = bottomLimit - doc.y - (sectionTitleText ? 48 : 0);
+	const canStartAndSplitCleanly = rows.length >= 6 && tableH > remainingH && remainingH >= 170;
 	if (sectionTitleText) {
-		const tableH = r.measureTable(cols, rows);
 		r.sectionTitle(null, sectionTitleText, {
-			minBody: tableH <= r.printableH - 60 ? tableH : 96,
+			minBody: canStartAndSplitCleanly ? 150 : (tableH <= r.printableH - 60 ? tableH : 96),
 		});
 	}
-	r.table(cols, rows);
+	r.table(cols, rows, { allowSplit: canStartAndSplitCleanly });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
