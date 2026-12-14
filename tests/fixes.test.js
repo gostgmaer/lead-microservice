@@ -172,3 +172,38 @@ test('proposalPdf generates valid PDFs with dynamic project profiles, currency w
   assert.equal(usdDefaults.launchTotal, 250);
   assert.equal(usdDefaults.hostingMonthly, 49);
 });
+
+test('proposalPdf avoids uncontrolled page-break overflows and keeps multi-page layouts bounded', async () => {
+  const { buildProposalPdfBuffer } = await import('../src/utils/proposalPdf.js');
+  const countPages = (buf) => (buf.toString('latin1').match(/\/Type \/Page\b(?!s)/g) || []).length;
+
+  const richItems = Array.from({ length: 10 }, (_, idx) => ({
+    component: `Engineering Module ${idx + 1}`,
+    description: 'End-to-end API, UI workflows, validation rules, RBAC permissions, automated test coverage & deployment',
+    amount: 15000 + idx * 1000,
+  }));
+
+  for (const dt of ['proposal', 'quotation', 'invoice', 'contract']) {
+    const buf = await buildProposalPdfBuffer({
+      documentType: dt,
+      currency: 'INR',
+      gstRate: 18,
+      discount: 5000,
+      projectTitle: 'Enterprise Multi-Branch Operations, Automated Billing, Role-Based Portals & Analytics Suite',
+      projectSummary: 'Long multi-paragraph scope description verifying clean page-break wrapping without cursor teleporting or orphaned section headers.',
+      notes: 'Includes CI/CD staging verification, security checks, weekly demos, and structured handover playbooks.',
+      client: { firstName: 'Raghav', lastName: 'Rao', company: 'Deccan Precision Pvt. Ltd.', email: 'raghav@deccan.in' },
+      development: { items: richItems },
+      signatureCertificate: {
+        signerName: 'Raghav Rao',
+        signedAt: '2026-12-13T12:30:00.000Z',
+        signerIp: '103.24.118.42',
+        documentSha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      },
+    });
+    assert.equal(buf.subarray(0, 5).toString('utf8'), '%PDF-');
+    const pages = countPages(buf);
+    const maxExpected = dt === 'proposal' ? 6 : 4;
+    assert.ok(pages >= 2 && pages <= maxExpected, `${dt} page count (${pages}) should stay bounded (<= ${maxExpected})`);
+  }
+});

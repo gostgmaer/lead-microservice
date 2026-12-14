@@ -608,13 +608,21 @@ function normalizeProposalData(rawInput = {}) {
 // ─── Renderer factory (shared helpers over a pdfkit doc) ──────────────────────
 function createRenderer(doc, ctx) {
 	const { left, right, cw, FONT, FONT_BOLD, m } = ctx;
-	const ensure = (needed) => {
-		const bottom = doc.page.height - doc.page.margins.bottom;
-		if (doc.y + needed > bottom) doc.addPage();
+	const top = doc.page.margins.top;
+	// Reserve 6pt clearance above bottom margin so PDFKit never triggers uncontrolled auto-breaks mid-block
+	const bottom = doc.page.height - doc.page.margins.bottom - 6;
+	const printableH = bottom - top;
+	const atPageTop = () => doc.y <= top + 6;
+	const addCleanPage = () => {
+		doc.addPage();
+		doc.y = top;
 	};
-	const sectionTitle = (n, title) => {
-		doc.moveDown(0.9);
-		ensure(68);
+	const ensure = (needed) => {
+		if (doc.y + needed > bottom) addCleanPage();
+	};
+	const sectionTitle = (n, title, { minBody = 72 } = {}) => {
+		if (!atPageTop()) doc.moveDown(0.9);
+		ensure(42 + minBody);
 		const y = doc.y;
 		if (n != null) {
 			doc.roundedRect(left, y, 26, 26, 6).fill(ACCENT);
@@ -628,75 +636,116 @@ function createRenderer(doc, ctx) {
 		doc.y += 10;
 		doc.fillColor(INK);
 	};
-	const subhead = (text) => {
-		ensure(64);
-		doc.moveDown(0.35);
-		doc.font(FONT_BOLD).fontSize(10.5).fillColor(ACCENT).text(text, left, doc.y);
+	const subhead = (text, { minBody = 44 } = {}) => {
+		const spacing = atPageTop() ? 0 : 8;
+		ensure(spacing + 22 + minBody);
+		if (!atPageTop()) doc.moveDown(0.35);
+		doc.font(FONT_BOLD).fontSize(10.5).fillColor(ACCENT).text(text, left, doc.y, { width: cw });
 		doc.y += 4;
 		doc.fillColor(INK);
 	};
 	const para = (text, opts = {}) => {
-		ensure(28);
-		doc.font(opts.bold ? FONT_BOLD : FONT).fontSize(10).fillColor(opts.color || "#374151").text(text, left, doc.y, {
+		const fontName = opts.bold ? FONT_BOLD : FONT;
+		const fontSize = opts.fontSize || 10;
+		const lineGap = opts.lineGap ?? 2.5;
+		const textH = doc.font(fontName).fontSize(fontSize).heightOfString(String(text || ""), {
 			width: cw,
-			lineGap: 2.5,
+			lineGap,
+		});
+		if (textH + 10 <= printableH - 20) {
+			ensure(textH + 8);
+		} else {
+			// Extremely long wall of text: avoid starting with <3 lines at page bottom
+			ensure(54);
+		}
+		doc.font(fontName).fontSize(fontSize).fillColor(opts.color || "#374151").text(text, left, doc.y, {
+			width: cw,
+			lineGap,
 			...opts,
 		});
 		doc.moveDown(0.35);
 	};
 	const bullets = (items) => {
-		doc.font(FONT).fontSize(9.5).fillColor("#374151");
 		items.forEach((it) => {
 			const w = cw - 14;
-			const h = doc.heightOfString(it, { width: w });
-			ensure(h + 4);
+			doc.font(FONT).fontSize(9.5);
+			const h = doc.heightOfString(it, { width: w, lineGap: 2 });
+			ensure(h + 6);
 			const y = doc.y;
 			doc.circle(left + 3, y + 5, 1.5).fill(ACCENT);
-			doc.fillColor("#374151").text(it, left + 12, y, { width: w, lineGap: 2 });
+			doc.font(FONT).fontSize(9.5).fillColor("#374151").text(it, left + 12, y, { width: w, lineGap: 2 });
 			doc.y = y + h + 4;
 		});
 		doc.moveDown(0.2);
 	};
 	const kv = (label, value, opts = {}) => {
-		ensure(18);
 		const lw = opts.labelWidth ?? cw * 0.32;
+		const valText = String(value || "—");
+		const lh = doc.font(FONT_BOLD).fontSize(9.5).heightOfString(String(label || ""), { width: lw });
+		const vh = doc.font(FONT).fontSize(9.5).heightOfString(valText, { width: cw - lw });
+		const rowH = Math.max(14, lh, vh + 2);
+		ensure(rowH + 4);
 		const y = doc.y;
 		doc.font(FONT_BOLD).fontSize(9.5).fillColor(INK).text(label, left, y, { width: lw });
-		const valText = String(value || "—");
-		const vh = doc.font(FONT).fontSize(9.5).heightOfString(valText, { width: cw - lw });
-		doc.fillColor("#374151").text(valText, left + lw, y, { width: cw - lw });
-		doc.y = Math.max(doc.y, y + Math.max(14, vh + 2));
+		doc.font(FONT).fontSize(9.5).fillColor("#374151").text(valText, left + lw, y, { width: cw - lw });
+		doc.y = Math.max(doc.y, y + rowH);
 	};
-	const table = (cols, rows, { totalRow } = {}) => {
+	const measureRowHeight = (cols, cells, bold = false) => {
+		doc.font(bold ? FONT_BOLD : FONT).fontSize(9.5);
+		const heights = cols.map((c, i) => doc.heightOfString(String(cells[i] ?? ""), { width: c.w - 12 }));
+		return Math.max(15, ...heights) + 8;
+	};
+	const table = (cols, rows, { totalRow, gapBefore = 0 } = {}) => {
 		const totalW = cols.reduce((s, c) => s + c.w, 0);
-		ensure(48);
-		const hy = doc.y;
-		doc.rect(left, hy, totalW, 20).fill("#eef0f4");
-		let x = left;
-		doc.font(FONT_BOLD).fontSize(8.5).fillColor(MUTED);
-		cols.forEach((c) => {
-			doc.text(c.label.toUpperCase(), x + 6, hy + 6, { width: c.w - 12, align: c.align || "left" });
-			x += c.w;
-		});
-		doc.y = hy + 20;
-		const renderRow = (cells, { bold = false, zebra = false } = {}) => {
-			doc.font(bold ? FONT_BOLD : FONT).fontSize(9.5);
-			const heights = cols.map((c, i) => doc.heightOfString(String(cells[i] ?? ""), { width: c.w - 12 }));
-			const rowH = Math.max(15, ...heights) + 8;
-			ensure(rowH);
+		if (gapBefore > 0 && !atPageTop()) doc.y += gapBefore;
+
+		const firstRowH = rows.length
+			? measureRowHeight(cols, rows[0], false)
+			: totalRow
+				? measureRowHeight(cols, totalRow, true)
+				: 24;
+		const onlyOneWithTotal = rows.length === 1 && totalRow ? measureRowHeight(cols, totalRow, true) : 0;
+		ensure(20 + firstRowH + onlyOneWithTotal + 6);
+
+		const drawHeader = () => {
+			const hy = doc.y;
+			doc.rect(left, hy, totalW, 20).fill("#eef0f4");
+			let x = left;
+			doc.font(FONT_BOLD).fontSize(8.5).fillColor(MUTED);
+			cols.forEach((c) => {
+				doc.text(c.label.toUpperCase(), x + 6, hy + 6, { width: c.w - 12, align: c.align || "left" });
+				x += c.w;
+			});
+			doc.y = hy + 20;
+		};
+
+		drawHeader();
+
+		const renderRow = (cells, { bold = false, zebra = false, keepWithH = 0 } = {}) => {
+			const rowH = measureRowHeight(cols, cells, bold);
+			if (doc.y + rowH + keepWithH > bottom) {
+				addCleanPage();
+				drawHeader();
+			}
 			const ry = doc.y;
 			if (bold) doc.rect(left, ry, totalW, rowH).fill(SOFT);
 			else if (zebra) doc.rect(left, ry, totalW, rowH).fill("#fafafb");
 			let cx = left;
 			cols.forEach((c, i) => {
-				doc.font(bold ? FONT_BOLD : FONT).fillColor(bold ? ACCENT : INK)
+				doc.font(bold ? FONT_BOLD : FONT).fontSize(9.5).fillColor(bold ? ACCENT : INK)
 					.text(String(cells[i] ?? ""), cx + 6, ry + 5, { width: c.w - 12, align: c.align || "left" });
 				cx += c.w;
 			});
 			doc.y = ry + rowH;
 			doc.moveTo(left, doc.y).lineTo(left + totalW, doc.y).strokeColor(LINE).lineWidth(0.5).stroke();
 		};
-		rows.forEach((r, i) => renderRow(r, { zebra: i % 2 === 1 }));
+
+		const totalH = totalRow ? measureRowHeight(cols, totalRow, true) : 0;
+		rows.forEach((r, i) => {
+			// Pull final data row with totalRow onto next page so the total row never strands alone
+			const keepWithH = totalRow && i === rows.length - 1 ? totalH : 0;
+			renderRow(r, { zebra: i % 2 === 1, keepWithH });
+		});
 		if (totalRow) renderRow(totalRow, { bold: true });
 		doc.moveDown(0.5);
 	};
@@ -714,24 +763,31 @@ function createRenderer(doc, ctx) {
 		doc.y = y + boxH + 12;
 	};
 	const parties = (fromTitle, fromLines, toTitle, toLines) => {
-		ensure(86);
 		const colGap = 24;
 		const colW = (cw - colGap) / 2;
-		const top = doc.y;
+		const measureCol = (lines) => {
+			const h0 = doc.font(FONT_BOLD).fontSize(11.5).heightOfString(lines[0] || "", { width: colW });
+			const rest = lines.slice(1).filter(Boolean).join("\n");
+			const hRest = rest ? doc.font(FONT).fontSize(9).heightOfString(rest, { width: colW }) : 0;
+			return 14 + h0 + (rest ? hRest + 4 : 0);
+		};
+		const neededH = Math.max(measureCol(fromLines), measureCol(toLines)) + 12;
+		ensure(neededH);
+		const topY = doc.y;
 		const col = (x, title, lines) => {
-			doc.font(FONT).fontSize(8.5).fillColor(FAINT).text(title.toUpperCase(), x, top);
-			doc.font(FONT_BOLD).fontSize(11.5).fillColor(INK).text(lines[0] || "", x, top + 12, { width: colW });
+			doc.font(FONT).fontSize(8.5).fillColor(FAINT).text(title.toUpperCase(), x, topY);
+			doc.font(FONT_BOLD).fontSize(11.5).fillColor(INK).text(lines[0] || "", x, topY + 12, { width: colW });
 			doc.font(FONT).fontSize(9).fillColor(MUTED);
 			const rest = lines.slice(1).filter(Boolean).join("\n");
 			if (rest) doc.text(rest, x, doc.y + 2, { width: colW });
 		};
 		col(left, fromTitle, fromLines);
 		const leftEnd = doc.y;
-		doc.y = top;
+		doc.y = topY;
 		col(left + colW + colGap, toTitle, toLines);
 		doc.y = Math.max(leftEnd, doc.y) + 10;
 	};
-	return { ensure, sectionTitle, subhead, para, bullets, kv, table, totalBox, parties };
+	return { ensure, atPageTop, addCleanPage, sectionTitle, subhead, para, bullets, kv, table, totalBox, parties };
 }
 
 /**
@@ -843,6 +899,22 @@ function headerBand(doc, ctx, d, title, metaPairs, badge = null) {
 	doc.fillColor(INK);
 }
 
+function measureCertificateHeight(doc, d, ctx) {
+	const cert = d.signatureCertificate;
+	if (!cert) return 0;
+	const { cw, FONT } = ctx;
+	const textW = cw - 28;
+	const signerLine = `Signed By: ${cert.signerName || d.clientName}`;
+	const metaLine = `Executed At (UTC): ${cert.signedAt ? new Date(cert.signedAt).toISOString() : "—"}   ·   IP Address: ${cert.signerIp || "—"}`;
+	const consentLine = `Electronic Consent Recorded: Yes ("I accept the terms and conditions electronically")`;
+	const hashLine = cert.documentSha256 ? `Document SHA-256: ${cert.documentSha256}` : "";
+	const signerH = doc.font(FONT).fontSize(9).heightOfString(signerLine, { width: textW });
+	const metaH = doc.font(FONT).fontSize(9).heightOfString(metaLine, { width: textW });
+	const consentH = doc.font(FONT).fontSize(9).heightOfString(consentLine, { width: textW });
+	const hashH = hashLine ? doc.font(FONT).fontSize(8).heightOfString(hashLine, { width: textW }) + 4 : 0;
+	return Math.max(88, 34 + signerH + 3 + metaH + 3 + consentH + hashH + 12);
+}
+
 function renderSignatureCertificate(doc, r, d, ctx) {
 	const cert = d.signatureCertificate;
 	if (!cert) return;
@@ -856,8 +928,7 @@ function renderSignatureCertificate(doc, r, d, ctx) {
 	const signerH = doc.font(FONT).fontSize(9).heightOfString(signerLine, { width: textW });
 	const metaH = doc.font(FONT).fontSize(9).heightOfString(metaLine, { width: textW });
 	const consentH = doc.font(FONT).fontSize(9).heightOfString(consentLine, { width: textW });
-	const hashH = hashLine ? doc.font(FONT).fontSize(8).heightOfString(hashLine, { width: textW }) + 4 : 0;
-	const boxH = Math.max(88, 34 + signerH + 3 + metaH + 3 + consentH + hashH + 12);
+	const boxH = measureCertificateHeight(doc, d, ctx);
 
 	r.ensure(boxH + 14);
 	const y = doc.y + 6;
@@ -878,11 +949,11 @@ function renderSignatureCertificate(doc, r, d, ctx) {
 }
 
 // Shared contract-terms section
-function renderContractTerms(doc, r, d, ctx, sectionNo) {
+function renderContractTerms(doc, r, d, ctx, sectionNo, titleText = "Commercial & Legal Terms") {
 	const m = d.money;
 	const ms = d.milestones;
-	r.sectionTitle(sectionNo, "Commercial & Legal Terms");
-	r.subhead("Payment Schedule");
+	r.sectionTitle(sectionNo, titleText, { minBody: 96 });
+	r.subhead("Payment Schedule", { minBody: 72 });
 	r.bullets([
 		`${ms.advPct}% Advance (${m(ms.advanceAmount)}) upon execution to initiate project kickoff`,
 		`${ms.desPct}% Architecture & Design Milestone (${m(ms.designAmount)}) upon prototype / core build approval`,
@@ -920,15 +991,33 @@ function renderContractTerms(doc, r, d, ctx, sectionNo) {
  * Side-by-side 2-column countersigned execution panel featuring Client authorization
  * on the left (filled dynamically when electronically signed) and EasyDev Authorized
  * Signatory + Vector Official Seal on the right.
+ * Optionally owns its sectionTitle + intro paragraph so headings never orphan across page breaks.
  */
 function signatureLines(doc, r, d, ctx, opts = {}) {
 	const { left, cw, FONT, FONT_BOLD } = ctx;
 	const cert = d.signatureCertificate;
 	const boxH = 152;
 	const headingOffset = opts.heading ? 24 : 0;
-	r.ensure(boxH + headingOffset + 16);
+	const introH = opts.intro
+		? doc.font(FONT).fontSize(10).heightOfString(opts.intro, { width: cw, lineGap: 2.5 }) + 14
+		: 0;
+	const secHeaderH = opts.sectionTitle ? 48 : 0;
+	const certH = cert ? measureCertificateHeight(doc, d, ctx) + 16 : 0;
+
+	// Keep section heading + intro + both signature cards (+ ESIGN certificate) unified cleanly
+	const minBlock = secHeaderH + introH + headingOffset + boxH + 18;
+	const fullBlock = minBlock + certH;
+	const printableH = doc.page.height - doc.page.margins.bottom - doc.page.margins.top - 6;
+	r.ensure(fullBlock <= printableH ? fullBlock : minBlock);
+
+	if (opts.sectionTitle) {
+		r.sectionTitle(opts.sectionNo ?? null, opts.sectionTitle, { minBody: introH + boxH });
+	}
+	if (opts.intro) {
+		r.para(opts.intro);
+	}
 	if (opts.heading) {
-		doc.moveDown(0.35);
+		if (!r.atPageTop()) doc.moveDown(0.35);
 		doc.font(FONT_BOLD).fontSize(10.5).fillColor(ACCENT).text(opts.heading, left, doc.y);
 		doc.y += 4;
 		doc.fillColor(INK);
@@ -1014,8 +1103,12 @@ function renderProposal(doc, r, d, ctx) {
 	doc.rect(0, 0, doc.page.width, 212).fill(ACCENT);
 	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(13).text(d.agency.name, left, 42);
 	doc.fillColor("#c7d2fe").font(FONT).fontSize(10).text(d.profile.subtitle, left, 62);
-	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(23).text(d.projectTitle, left, 102, { width: cw });
-	doc.y = 240;
+	let titleFontSize = 23;
+	while (titleFontSize > 16 && doc.font(FONT_BOLD).fontSize(titleFontSize).heightOfString(d.projectTitle, { width: cw }) > 96) {
+		titleFontSize -= 2;
+	}
+	doc.fillColor("#ffffff").font(FONT_BOLD).fontSize(titleFontSize).text(d.projectTitle, left, 100, { width: cw });
+	doc.y = 236;
 	doc.fillColor(INK);
 	[
 		["Prepared For", `${d.company}${d.company !== d.clientName ? ` (Attn: ${d.clientName})` : ""}`],
@@ -1026,12 +1119,13 @@ function renderProposal(doc, r, d, ctx) {
 	].forEach(([k, v]) => {
 		const y = doc.y;
 		doc.font(FONT).fontSize(8.5).fillColor(FAINT).text(k.toUpperCase(), left, y);
-		doc.font(FONT_BOLD).fontSize(11.5).fillColor(INK).text(String(v), left, y + 11, { width: cw });
-		doc.moveDown(0.55);
+		doc.font(FONT_BOLD).fontSize(11).fillColor(INK).text(String(v), left, y + 11, { width: cw });
+		doc.moveDown(0.45);
 	});
 
-	// Executive Investment Snapshot Card on lower cover page
-	const snapY = Math.max(doc.y + 12, 486);
+	// Executive Investment Snapshot Card on lower cover page (clamped clear of seal & footer)
+	const maxSnapY = doc.page.height - 134 - 118;
+	const snapY = Math.min(Math.max(doc.y + 10, 486), maxSnapY);
 	doc.roundedRect(left, snapY, cw, 118, 10).fillAndStroke(SOFT, "#c7d2fe");
 	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(9).text("EXECUTIVE INVESTMENT SNAPSHOT", left + 18, snapY + 14);
 	const halfW = (cw - 36) / 2;
@@ -1140,21 +1234,29 @@ function renderProposal(doc, r, d, ctx) {
 
 	renderContractTerms(doc, r, d, ctx, 8);
 
-	r.sectionTitle(9, "Client Authorization & Sign-Off");
-	r.para("By signing below (physically or electronically via EasyDev's secure proposal portal), the Client confirms acceptance of the scope, pricing, and commercial terms outlined above.");
-	signatureLines(doc, r, d, ctx);
+	signatureLines(doc, r, d, ctx, {
+		sectionNo: 9,
+		sectionTitle: "Client Authorization & Sign-Off",
+		intro: "By signing below (physically or electronically via EasyDev's secure proposal portal), the Client confirms acceptance of the scope, pricing, and commercial terms outlined above.",
+	});
 }
 
 // ─── Subtotal / Discount / GST / Grand Total summary ──────────────────────────
 function billingSummary(doc, r, d, ctx, { totalLabel = "Grand Total", color = ACCENT } = {}) {
-	const { cw } = ctx;
+	const { cw, FONT } = ctx;
 	const m = d.money;
 	const rows = [["Subtotal", m(d.oneTimeSubtotal)]];
 	if (d.discount > 0) rows.push(["Discount", `- ${m(d.discount)}`]);
 	rows.push(["Taxable Amount", m(d.taxable)]);
 	rows.push([d.gstRate > 0 ? `GST (${d.gstRate}%)` : "GST / Tax (0% / Exempt)", m(d.gstAmount)]);
-	r.table([{ label: "Description", w: cw * 0.62 }, { label: "Amount", w: cw * 0.38, align: "right" }], rows);
-	r.totalBox(totalLabel, d.grandTotal, color, amountInWords(d.grandTotal, d.currency));
+	const subText = amountInWords(d.grandTotal, d.currency);
+	const subH = doc.font(FONT).fontSize(8.5).heightOfString(subText, { width: cw - 32 });
+	const boxH = Math.max(56, 36 + subH + 10);
+	const estTableH = 20 + rows.length * 24 + 12;
+	// Keep summary table AND Total hero box together on the same page
+	r.ensure(10 + estTableH + boxH + 12);
+	r.table([{ label: "Description", w: cw * 0.62 }, { label: "Amount", w: cw * 0.38, align: "right" }], rows, { gapBefore: 8 });
+	r.totalBox(totalLabel, d.grandTotal, color, subText);
 }
 
 function lineItemsTable(doc, r, d, ctx) {
@@ -1295,9 +1397,10 @@ function renderInvoice(doc, r, d, ctx) {
 		r.para(d.notes);
 	}
 
-	// Authorized Billing Authentication Card + EasyDev Seal
+	// Authorized Billing Authentication Card + EasyDev Seal (kept unified with ESIGN cert when present)
 	const authH = 92;
-	r.ensure(authH + 14);
+	const certH = d.signatureCertificate ? measureCertificateHeight(doc, d, ctx) + 16 : 0;
+	r.ensure(authH + 14 + certH);
 	const ay = doc.y + 4;
 	doc.roundedRect(left, ay, cw, authH, 8).fillAndStroke("#ffffff", LINE);
 	drawAgencySeal(doc, left + cw - 48, ay + authH / 2, d, ctx, { radius: 32, color: GREEN, fill: GREEN_SOFT });
@@ -1355,16 +1458,18 @@ function renderContract(doc, r, d, ctx) {
 		{ totalRow: [`${d.termYears}-Year Total Commitment (${d.gstRate > 0 ? "Incl. Initial Tax" : "Excl. Applicable Taxes"})`, m(d.proposalSubtotal)] },
 	);
 
-	renderContractTerms(doc, r, d, ctx, "3");
+	renderContractTerms(doc, r, d, ctx, null, "3. Commercial & Legal Terms");
 
 	if (d.notes) {
 		r.sectionTitle(null, "4. Additional Notes & Special Terms");
 		r.para(d.notes);
 	}
 
-	r.sectionTitle(null, d.notes ? "5. Execution & Signatures" : "4. Execution & Signatures");
-	r.para("IN WITNESS WHEREOF, the parties execute this Agreement as of the Effective Date written above.");
-	signatureLines(doc, r, d, ctx);
+	signatureLines(doc, r, d, ctx, {
+		sectionNo: null,
+		sectionTitle: d.notes ? "5. Execution & Signatures" : "4. Execution & Signatures",
+		intro: "IN WITNESS WHEREOF, the parties execute this Agreement as of the Effective Date written above.",
+	});
 }
 
 const RENDERERS = {
