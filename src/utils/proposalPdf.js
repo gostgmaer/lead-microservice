@@ -65,9 +65,10 @@ const DEFAULT_AGENCY = {
 	founder: process.env.AGENCY_FOUNDER || "Kishor Sarkar",
 	title: process.env.AGENCY_TITLE || "Founder",
 	email: process.env.AGENCY_EMAIL || process.env.PUBLIC_CONTACT_EMAIL || "contact@easydev.in",
-	phone: process.env.AGENCY_PHONE || "",
-	website: process.env.AGENCY_WEBSITE || "https://easydev.in",
-	city: process.env.AGENCY_CITY || "Suri",
+	phone: process.env.AGENCY_PHONE || "+91 86373 17273",
+	website: process.env.AGENCY_WEBSITE || "https://www.easydev.in",
+	address: process.env.AGENCY_ADDRESS || "B-12, Andheri West, Mumbai, Maharashtra 400058, India",
+	city: process.env.AGENCY_CITY || "Mumbai",
 	country: process.env.AGENCY_COUNTRY || "India",
 	gstin: process.env.AGENCY_GSTIN || "",
 	pan: process.env.AGENCY_PAN || "",
@@ -222,7 +223,7 @@ const PROJECT_TYPE_PROFILES = {
 			"Bi-weekly sprint planning, demos & velocity reporting",
 			"PR code reviews, automated test coverage & CI/CD gates",
 			"Architecture documentation, runbooks & full IP handover",
-			"Direct Slack/Teams collaboration & SLA response coverage",
+			"Direct engineering collaboration & business-hours response coverage",
 		],
 		hostingIncludes: [
 			"Staging & CI/CD preview environments",
@@ -262,7 +263,7 @@ const DEFAULT_MAINTENANCE_INCLUDES = [
 	"Minor content & UI configuration updates within existing architecture",
 	"Bug fixes & regression patches for delivered features",
 	"Security updates, dependency patches & routine system health checks",
-	"Technical support during standard business hours with SLA tracking",
+	"Business-hours email support (1-business-day first-response target; no unstaffed 24/7 cover)",
 	"Performance monitoring & database backup verification",
 	"Out-of-scope new modules or structural changes quoted via formal change order",
 ];
@@ -979,45 +980,36 @@ function renderContractTerms(doc, r, d, ctx, sectionNo, titleText = "Commercial 
 	const ms = d.milestones;
 	const groups = [
 		[
-			"Payment Schedule",
+			"Payment Schedule & Scope Control",
 			[
-				`${ms.advPct}% Advance (${m(ms.advanceAmount)}) upon execution to initiate project kickoff`,
-				`${ms.desPct}% Architecture & Design Milestone (${m(ms.designAmount)}) upon prototype / core build approval`,
-				`${ms.launchPct}% Final Handover Milestone (${m(ms.launchAmount)}) prior to production deployment & IP release`,
-				...(d.launchTotal > 0 ? [`Includes one-time setup / launch infrastructure fees (${m(d.launchTotal)}) in project total above`] : []),
-				...(d.monthlyTotal > 0 ? [`Optional managed hosting & maintenance (${m(d.monthlyTotal)}/mo) billed monthly in advance post-launch`] : []),
+				`${ms.advPct}% Advance (${m(ms.advanceAmount)}) on acceptance to begin kickoff; ${ms.desPct}% Midpoint (${m(ms.designAmount)}) on prototype/staging review; ${ms.launchPct}% Final (${m(ms.launchAmount)}) prior to launch & IP release.`,
+				...(d.launchTotal > 0 ? [`Includes one-time launch setup (${m(d.launchTotal)}) in project total above.`] : []),
+				...(d.monthlyTotal > 0 ? [`Optional Care & hosting (${m(d.monthlyTotal)}/mo) billed monthly in advance post-launch.`] : []),
+				"Timelines assume timely client inputs and approvals; out-of-scope additions require an approved written Change Request.",
 			],
 		],
 		[
-			"Taxation",
+			"Taxation & TDS",
 			[
 				d.gstRate > 0
-					? `GST @ ${d.gstRate}% (${m(d.gstAmount)} on one-time taxable scope of ${m(d.taxable)}) is itemized on statutory tax invoices.`
-					: "No GST is charged on this document where supplier is exempt or transaction is zero-rated; applicable statutory taxes will be itemized if due.",
+					? `GST @ ${d.gstRate}% (${m(d.gstAmount)} on taxable value ${m(d.taxable)}) itemized on tax invoice. Applicable TDS supported via Form 16A.`
+					: "No GST charged (not GST-registered or zero-rated export). Where Indian business clients deduct TDS, please provide Form 16A.",
 			],
 		],
 		[
-			"Intellectual Property & Ownership",
+			"Intellectual Property & Portfolio Consent",
 			[
-				"Upon receipt of full development payment, ownership of custom code, configurations, and deliverables transfers to the Client.",
-				"Pre-existing libraries, open-source packages, and third-party SaaS/LLM APIs remain subject to their respective licenses.",
-				"The Service Provider may reference the engagement in its portfolio unless restricted by written NDA.",
+				"Custom deliverable IP transfers only upon receipt of full final payment via signed written assignment; EasyDev retains pre-existing tools and open-source licences.",
+				"EasyDev will NOT publish the Client's name, logo, screenshots, or project details without separate explicit written permission.",
 			],
 		],
 		[
-			"Cancellation & Change Control",
+			"Cancellation, Third-Party & Confidentiality",
 			[
-				"Cancellations prior to kickoff incur a 15% administrative and discovery allocation fee against any advance.",
-				"Once sprint work has commenced, completed milestones and third-party infrastructure fees remain payable and non-refundable.",
-				"Additions outside the agreed scope will be estimated and approved via written revision or change request.",
-			],
-		],
-		[
-			"Confidentiality, Liability & Governing Law",
-			[
-				"Both parties agree to keep non-public technical architecture, credentials, and commercial pricing confidential.",
-				"Total aggregate liability of the Service Provider shall not exceed total development fees paid under this engagement.",
-				`Governed by the laws of ${d.agency.country}; disputes subject to competent courts in ${d.agency.city}.`,
+				"Deposits before work begins are refundable in full; once milestone work starts, earned progress and third-party fees remain payable (unearned balance refunded).",
+				"Third-party hosting, domains, gateways, and APIs run on client-owned accounts wherever possible; EasyDev is not liable for third-party outages.",
+				"Never share passwords by email/chat; least-privilege temp access is removed at handover. EasyDev holds no SOC 2 or ISO 27001 certification.",
+				`Aggregate liability shall not exceed total fees paid under this engagement. Governed by Indian law; courts in ${d.agency.city}, ${d.agency.country}.`,
 			],
 		],
 	];
@@ -1180,7 +1172,7 @@ function renderProposal(doc, r, d, ctx) {
 
 	doc.fillColor(MUTED).font(FONT).fontSize(8.5).text(`OPTIONAL ${d.termYears}-YEAR SUPPORT TCO`, left + 18 + halfW, snapY + 38, { width: halfW, align: "right" });
 	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(15).text(m(d.proposalSubtotal), left + 18 + halfW, snapY + 50, { width: halfW, align: "right" });
-	doc.fillColor(MUTED).font(FONT).fontSize(8).text(`${m(d.monthlyTotal)}/mo Managed Cloud & SLA  ·  ${d.timeline}`, left + 18 + halfW, snapY + 73, { width: halfW, align: "right" });
+	doc.fillColor(MUTED).font(FONT).fontSize(8).text(`${m(d.monthlyTotal)}/mo Optional Care & Hosting  ·  ${d.timeline}`, left + 18 + halfW, snapY + 73, { width: halfW, align: "right" });
 
 	doc.moveTo(left + 18, snapY + 92).lineTo(left + cw - 18, snapY + 92).strokeColor("#c7d2fe").lineWidth(0.7).stroke();
 	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(8.2).text(
@@ -1286,11 +1278,11 @@ function renderProposal(doc, r, d, ctx) {
 	r.table(sumCols, summaryRows, { totalRow: sumTotalRow });
 
 	const slaBullets = [
-		"99.5% target application uptime, excluding scheduled maintenance windows and upstream cloud/API outages.",
-		"Standard support requests acknowledged within 24 business hours.",
-		"Production outages / P1 defects prioritized within 4–12 business hours.",
+		"30-Day Defect Warranty: Free fixes for 30 days from signed handover against agreed acceptance criteria (excludes new features, third-party outages, or external edits).",
+		"Business-Hours Support: Optional Care provides business-hours email support (1-business-day first-response target; no unstaffed 24/7 or guaranteed fix-time SLA).",
+		"Security & Honesty: HTTPS in transit, encrypted enquiry data at rest, zero passwords in email/chat, and temp access removed at handover. No SOC 2 / ISO 27001 claimed.",
 	];
-	r.sectionTitle(7, "Service Level Agreement (SLA)", { minBody: r.measureBullets(slaBullets) });
+	r.sectionTitle(7, "Post-Launch Warranty & Honest Safeguards", { minBody: r.measureBullets(slaBullets) });
 	r.bullets(slaBullets);
 
 	renderContractTerms(doc, r, d, ctx, 8);
@@ -1364,9 +1356,10 @@ function renderQuotation(doc, r, d, ctx) {
 		"From",
 		[
 			d.agency.name,
+			d.agency.address,
 			d.agency.email,
 			d.agency.phone,
-			d.agency.gstin ? `GSTIN: ${d.agency.gstin}` : "",
+			d.agency.gstin ? `GSTIN: ${d.agency.gstin}` : "GST Status: Not GST-registered (unless noted)",
 			`SAC: ${d.agency.sacCode}`,
 		],
 		"Quote For",
@@ -1384,9 +1377,10 @@ function renderQuotation(doc, r, d, ctx) {
 	lineItemsTable(doc, r, d, ctx, "Quotation Line Items");
 	billingSummary(doc, r, d, ctx, { totalLabel: "Grand Total" });
 	const qTerms = [
-		`Payment Milestones: ${ms.advPct}% advance (${m(ms.advanceAmount)}) · ${ms.desPct}% design/milestone (${m(ms.designAmount)}) · ${ms.launchPct}% launch (${m(ms.launchAmount)})`,
-		d.gstRate > 0 ? `GST @ ${d.gstRate}% (${m(d.gstAmount)}) included in Grand Total above.` : "No GST applied on this quotation (unregistered / zero-rated).",
-		`Valid for ${d.validityDays} calendar days from ${formatDate(d.issueDate)}.`,
+		`Payment Milestones: ${ms.advPct}% advance (${m(ms.advanceAmount)}) · ${ms.desPct}% midpoint (${m(ms.designAmount)}) · ${ms.launchPct}% launch (${m(ms.launchAmount)}).`,
+		d.gstRate > 0 ? `GST @ ${d.gstRate}% (${m(d.gstAmount)}) included above. Applicable TDS supported via Form 16A.` : "No GST charged (not GST-registered / zero-rated export). Applicable TDS supported via Form 16A.",
+		`Valid for ${d.validityDays} calendar days from ${formatDate(d.issueDate)}. Out-of-scope additions require an approved written Change Request.`,
+		"Custom IP transfers on full final payment; EasyDev retains pre-existing tools & open-source licences. 30-day post-launch defect warranty applies.",
 	];
 	const qTermsH = r.measureBullets(qTerms) + (d.notes ? 26 + r.measurePara(d.notes) : 0);
 	r.sectionTitle(null, "Commercial Terms & Milestones", {
@@ -1428,10 +1422,10 @@ function renderInvoice(doc, r, d, ctx) {
 		"Billed By",
 		[
 			d.agency.name,
+			d.agency.address,
 			d.agency.email,
 			d.agency.phone,
-			`${d.agency.city}, ${d.agency.country}`,
-			d.agency.gstin ? `GSTIN: ${d.agency.gstin}` : "",
+			d.agency.gstin ? `GSTIN: ${d.agency.gstin}` : "Not registered under GST",
 			d.agency.pan ? `PAN: ${d.agency.pan}` : "",
 			`Service SAC: ${d.agency.sacCode}`,
 		],
@@ -1454,9 +1448,11 @@ function renderInvoice(doc, r, d, ctx) {
 	const invBullets = [
 		`Please complete payment of ${m(d.grandTotal)} by ${formatDate(d.dueDate)}.`,
 		d.gstRate > 0
-			? `Tax Notice: Taxable value ${m(d.taxable)} + ${d.gstRate}% GST (${m(d.gstAmount)}).`
-			: "Tax Notice: No GST charged (supplier unregistered / zero-rated export of services).",
-		"Late payments exceeding 7 days past due date may pause scheduled sprint/hosting support.",
+			? `Tax Notice: Taxable value ${m(d.taxable)} + ${d.gstRate}% GST (${m(d.gstAmount)}). TDS, if deducted, must be supported by Form 16A.`
+			: d.agency.gstin
+				? "Tax Notice: Zero-rated export under LUT / exempt supply — no GST charged. Retain e-FIRA / bank advice."
+				: "Tax Notice: Not registered under GST — no GST charged. If Indian business TDS applies, please issue Form 16A.",
+		"Never send passwords via email/chat; custom IP transfers upon receipt of full final payment per signed terms.",
 	];
 	const bankPara = d.agency.bank || d.agency.upiId
 		? [d.agency.bank, d.agency.upiId ? `UPI ID: ${d.agency.upiId}` : ""].filter(Boolean).join("\n")
@@ -1503,14 +1499,14 @@ function renderInvoice(doc, r, d, ctx) {
 function renderContract(doc, r, d, ctx) {
 	const m = d.money;
 	headerBand(doc, ctx, d, "SERVICE AGREEMENT", `${d.documentNumber}\nEffective: ${formatDate(d.issueDate)}`, {
-		text: "BINDING MSA",
+		text: "MSA DRAFT",
 		bg: "#ffffff",
 		fg: ACCENT,
 	});
 	r.para(`This Master Service Agreement ("Agreement") is entered into as of ${formatDate(d.issueDate)} by and between:`);
 	r.parties(
 		"Service Provider",
-		[d.agency.name, `${d.agency.title}: ${d.agency.founder}`, d.agency.email, `${d.agency.city}, ${d.agency.country}`],
+		[d.agency.name, `${d.agency.title}: ${d.agency.founder}`, d.agency.address, d.agency.email],
 		"Client",
 		[d.company, d.clientName, d.clientEmail, d.clientPhone, d.clientAddress],
 	);
@@ -1557,7 +1553,7 @@ function renderContract(doc, r, d, ctx) {
 	signatureLines(doc, r, d, ctx, {
 		sectionNo: null,
 		sectionTitle: d.notes ? "5. Execution & Signatures" : "4. Execution & Signatures",
-		intro: "IN WITNESS WHEREOF, the parties execute this Agreement as of the Effective Date written above.",
+		intro: "Plain-language agreement aligned with https://www.easydev.in/terms (counsel should review e-stamp/eSign and jurisdiction before formal execution). IN WITNESS WHEREOF, the parties execute this Agreement as of the Effective Date above.",
 	});
 }
 
