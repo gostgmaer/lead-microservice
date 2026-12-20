@@ -806,6 +806,12 @@ export async function clientAcceptProposal(accessKey, { ip, userAgent, signature
   if (!['proposal_sent', 'proposal_viewed', 'quotation_sent', 'invoice_sent', 'negotiation'].includes(lead.status)) {
     throw AppError.unprocessable(`This proposal is no longer in a state that can be accepted (status: ${lead.status}).`);
   }
+
+  // Only the live version can be acted on. A revised/accepted/declined version keeps a valid
+  // accessKey (old emails still link to it), so check the version itself, not just the lead.
+  if (!['sent', 'viewed'].includes(entry.status)) {
+    throw AppError.unprocessable(`This proposal version is no longer active (status: ${entry.status}). Please use the latest link you were sent.`);
+  }
   if (entry.validUntil && new Date(entry.validUntil) < new Date()) {
     throw AppError.unprocessable('This proposal has expired. Please request a revised proposal.');
   }
@@ -902,6 +908,12 @@ export async function clientDeclineProposal(accessKey, { ip, declinedReason = ''
     throw AppError.unprocessable(`This proposal cannot be declined in its current state (status: ${lead.status}).`);
   }
 
+  // Only the live version can be acted on. A revised/accepted/declined version keeps a valid
+  // accessKey (old emails still link to it), so check the version itself, not just the lead.
+  if (!['sent', 'viewed'].includes(entry.status)) {
+    throw AppError.unprocessable(`This proposal version is no longer active (status: ${entry.status}). Please use the latest link you were sent.`);
+  }
+
   entry.status = 'declined';
   entry.declinedReason = cleanReason;
   lead.proposalDeclinedReason = cleanReason;
@@ -986,7 +998,8 @@ export async function trackProposalView(accessKey) {
   if (!entry.viewedAt) entry.viewedAt = new Date();
   entry.viewCount = (entry.viewCount || 0) + 1;
   if (!lead.proposalViewedAt) lead.proposalViewedAt = new Date();
-  if (lead.status === 'proposal_sent') {
+  // Opening a superseded link must not flip the lead to "viewed".
+  if (lead.status === 'proposal_sent' && ['sent', 'viewed'].includes(entry.status)) {
     lead.status = 'proposal_viewed';
     lead.statusHistory.push({ status: 'proposal_viewed', changedBy: null, changedAt: new Date(), note: 'Auto-tracked via secure view link' });
   }

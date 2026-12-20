@@ -218,3 +218,30 @@ test('proposalPdf prices an amount-only quote at exactly the quoted total', asyn
     assert.equal(d.grandTotal, 5000);
   }
 });
+
+test('superseded or already-actioned proposal versions cannot be accepted or declined', async () => {
+  const { default: Lead } = await import('../src/models/Lead.js');
+  const svc = await import('../src/services/leadService.js');
+  const original = Lead.findOne;
+  try {
+    for (const entryStatus of ['revised', 'accepted', 'declined']) {
+      const fake = {
+        status: 'proposal_sent',
+        proposals: [{ accessKey: 'old-key', status: entryStatus, version: 1, validUntil: null }],
+      };
+      Lead.findOne = async () => fake;
+      await assert.rejects(
+        svc.clientAcceptProposal('old-key', { signatureName: 'Client Name', consentAccepted: true }),
+        (e) => e.statusCode === 422 && /no longer active/i.test(e.message),
+        'accept ' + entryStatus,
+      );
+      await assert.rejects(
+        svc.clientDeclineProposal('old-key', { declinedReason: 'changes' }),
+        (e) => e.statusCode === 422 && /no longer active/i.test(e.message),
+        'decline ' + entryStatus,
+      );
+    }
+  } finally {
+    Lead.findOne = original;
+  }
+});
