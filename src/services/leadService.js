@@ -8,7 +8,7 @@ import AppError from '../utils/appError.js';
 import { config } from '../config/index.js';
 import axios from 'axios';
 import crypto from 'crypto';
-import { buildProposalPdfBuffer } from '../utils/proposalPdf.js';
+import { renderPdf } from '../utils/pdfRunner.js';
 import { uploadFile } from '../utils/storage.js';
 import logger from '../utils/logger.js';
 import { blindIndex } from '../utils/encryption.js';
@@ -58,7 +58,7 @@ function _ensurePublicUrl(fileUrl) {
 async function _generateAndStoreProposalPdf(proposalData, leadNumber, req) {
   const breakdown = proposalData?.breakdown && typeof proposalData.breakdown === 'object' ? proposalData.breakdown : {};
   const merged = { ...breakdown, ...proposalData };
-  const buffer = await buildProposalPdfBuffer(merged);
+  const buffer = await renderPdf(merged);
   const docType = merged.documentType || 'proposal';
   const fileName = `${docType}-${leadNumber}-${Date.now()}.pdf`;
   return await uploadFile(buffer, fileName, 'application/pdf', req);
@@ -854,7 +854,7 @@ export async function clientAcceptProposal(accessKey, { ip, userAgent, signature
   try {
     const docType = entry.documentType || entry.breakdown?.documentType || 'proposal';
     const breakdown = entry.breakdown || {};
-    const signedBuffer = await buildProposalPdfBuffer({
+    const signedBuffer = await renderPdf({
       ...breakdown,
       documentType: docType,
       documentNumber: entry.proposalNumber,

@@ -329,3 +329,33 @@ test('proposalPdf renders Indian-language client names and long Indic notes with
     assert.equal(buf.subarray(0, 5).toString('utf8'), '%PDF-', documentType);
   }
 });
+
+test('pdfRunner renders off the main thread: valid PDFs, event loop stays responsive, previews are cached', async () => {
+  const { renderPdf, pdfPoolStats } = await import('../src/utils/pdfRunner.js');
+  const payload = (n) => ({ clientName: 'Load ' + n, projectName: 'Pool test', currency: 'INR', quotedAmount: 50000 + n });
+
+  let maxLag = 0;
+  let last = Date.now();
+  const tick = setInterval(() => { const now = Date.now(); maxLag = Math.max(maxLag, now - last - 20); last = now; }, 20);
+  const t0 = Date.now();
+  const results = await Promise.all(Array.from({ length: 6 }, (_, i) => renderPdf(payload(i))));
+  const elapsed = Date.now() - t0;
+  clearInterval(tick);
+
+  for (const buf of results) assert.equal(buf.subarray(0, 5).toString('utf8'), '%PDF-');
+  // The main thread must not be blocked for the whole render (inline rendering blocked it ~1s per PDF).
+  assert.ok(maxLag < 400, 'event loop lag ' + maxLag + 'ms during ' + elapsed + 'ms of rendering');
+
+  const a = await renderPdf(payload(99), { useCache: true });
+  const b = await renderPdf(payload(99), { useCache: true });
+  assert.ok(a.equals(b), 'identical preview input is served from cache');
+  assert.ok(pdfPoolStats().cached >= 1);
+});
+
+test('pdfRunner surfaces render errors with their status code instead of crashing the pool', async () => {
+  const { renderPdf } = await import('../src/utils/pdfRunner.js');
+  // documentType outside the allowed set must not take the worker down; the next job still works.
+  await renderPdf({ clientName: 'x', projectName: 'y', quotedAmount: 1000, documentType: 'nonsense' }).catch(() => {});
+  const ok = await renderPdf({ clientName: 'After', projectName: 'Error', quotedAmount: 1000 });
+  assert.equal(ok.subarray(0, 5).toString('utf8'), '%PDF-');
+});

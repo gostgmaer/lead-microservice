@@ -5,7 +5,7 @@ import { assertProposalInputSane } from "../utils/proposalInput.js";
 import { requireStaffWrite } from "../middleware/requireStaffWrite.js";
 import { BadRequestError } from "../utils/errors.js";
 import { uploadFile } from "../utils/storage.js";
-import { buildProposalPdfBuffer } from "../utils/proposalPdf.js";
+import { renderPdf } from "../utils/pdfRunner.js";
 
 // Strict allowlists for proposal uploads
 const ALLOWED_PROPOSAL_EXTENSIONS = new Set([".html", ".htm"]);
@@ -82,6 +82,7 @@ router.post("/proposal", authenticate, requireStaffWrite, async (req, res, next)
 				data: { fileName: normalizedFileName, mimeType, url: publicUrl },
 			});
 	} catch (error) {
+		if (error?.retryAfter) res.setHeader("Retry-After", String(error.retryAfter));
 		next(error);
 	}
 });
@@ -95,7 +96,7 @@ router.post("/proposal-pdf", authenticate, requireStaffWrite, async (req, res, n
 		assertHasDevelopmentAmount(req.body);
 		assertProposalInputSane(req.body);
 
-		const buffer = await buildProposalPdfBuffer(req.body);
+		const buffer = await renderPdf(req.body);
 		if (!buffer || buffer.length === 0) {
 			throw new BadRequestError("Proposal PDF generation produced an empty document.");
 		}
@@ -112,6 +113,7 @@ router.post("/proposal-pdf", authenticate, requireStaffWrite, async (req, res, n
 			data: { fileName: normalizedFileName, mimeType: "application/pdf", url: publicUrl },
 		});
 	} catch (error) {
+		if (error?.retryAfter) res.setHeader("Retry-After", String(error.retryAfter));
 		next(error);
 	}
 });
@@ -124,7 +126,7 @@ router.post("/proposal-pdf/preview", authenticate, requireStaffWrite, async (req
 		assertHasDevelopmentAmount(req.body);
 		assertProposalInputSane(req.body);
 
-		const buffer = await buildProposalPdfBuffer(req.body);
+		const buffer = await renderPdf(req.body, { useCache: true });
 		if (!buffer || buffer.length === 0) {
 			throw new BadRequestError("Proposal PDF generation produced an empty document.");
 		}
@@ -135,6 +137,7 @@ router.post("/proposal-pdf/preview", authenticate, requireStaffWrite, async (req
 		res.setHeader("Content-Length", buffer.length);
 		res.send(buffer);
 	} catch (error) {
+		if (error?.retryAfter) res.setHeader("Retry-After", String(error.retryAfter));
 		next(error);
 	}
 });
