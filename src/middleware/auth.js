@@ -57,11 +57,18 @@ export const authenticate = async (req, res, next) => {
     // here rather than continuing on a technically-still-valid signature.
     if (decoded.sessionId && isIntrospectionEnabled()) {
       const sessionContext = await getSessionContext(decoded.sessionId);
-      if (!sessionContext) {
+      if (sessionContext?.unavailable) {
+        // IAM unreachable (not "revoked"): follow the configured policy instead of logging the user out.
+        if (!config.auth.introspectionFailOpen) {
+          return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable. Please retry.' });
+        }
+        logger.warn('IAM introspection unavailable - continuing with token claims (fail-open)');
+      } else if (!sessionContext) {
         return res.status(401).json({ success: false, message: 'Session has been revoked or expired' });
+      } else {
+        roles = sessionContext.roles || roles;
+        permissions = sessionContext.permissions || permissions;
       }
-      roles = sessionContext.roles || roles;
-      permissions = sessionContext.permissions || permissions;
     }
 
     req.user = {

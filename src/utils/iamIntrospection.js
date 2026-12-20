@@ -27,6 +27,8 @@ function resolveIntrospectUrl() {
 
 const introspectUrl = resolveIntrospectUrl();
 const cache = new Map();
+// How long a previously-confirmed session may be served from cache while IAM is unreachable.
+const STALE_GRACE_MS = 10 * 60 * 1000;
 let warnedDisabled = false;
 
 export function isIntrospectionEnabled() {
@@ -35,7 +37,11 @@ export function isIntrospectionEnabled() {
 
 /**
  * Returns the full session context ({ active, roles, permissions }) from
- * IAM, or null if the session is inactive/revoked or introspection failed.
+ * IAM, or null if the session is inactive/revoked.
+ *
+ * When IAM cannot be reached the result is `{ unavailable: true }` (or the last known-good
+ * context if we have one): an outage is NOT the same as a revoked session, and treating it as
+ * one logged users out whenever IAM blipped or this process was briefly starved.
  */
 export async function getSessionContext(sessionId) {
 	if (!introspectUrl) {
@@ -73,7 +79,9 @@ export async function getSessionContext(sessionId) {
 		return active ? result : null;
 	} catch (err) {
 		logger.warn(`Session introspection failed for ${sessionId}: ${err.message}`);
-		return null;
+		// Stale-while-error: a session we recently confirmed active stays usable through a short IAM outage.
+		if (cached?.active && now - cached.checkedAt < STALE_GRACE_MS) return cached;
+		return { unavailable: true };
 	}
 }
 
@@ -86,5 +94,6 @@ export async function isSessionActive(sessionId) {
 	if (!isIntrospectionEnabled()) return true;
 	if (!sessionId) return true;
 	const ctx = await getSessionContext(sessionId);
-	return ctx !== null || config.auth.introspectionFailOpen;
+	if (ctx?.unavailable) return config.auth.introspectionFailOpen;
+	return ctx !== null;
 }
