@@ -23,21 +23,27 @@ const TYPES = {
 
 // Sections and clauses a client expects to find. If a refactor drops one, this fails.
 const CLAUSES = [
-  /About this agreement/, /What we will deliver/, /Fees, payment and tax/, /Timeline and what we need from you/,
+  /About this agreement/, /Our commitments to you/, /Paying safely/, /If we are late/, /Handover and leaving/, /What we can and cannot promise/, /What we will deliver/, /Fees, payment and tax/, /Timeline and what we need from you/,
   /Review, acceptance and revisions/, /Changes to the scope/, /Warranty and support/, /Ownership and intellectual property/,
   /Third-party services/, /Confidentiality/, /Data protection and security/, /Using your name publicly/, /Ending the engagement/,
   /Limits on liability/, /Responsibility for content/, /Events outside our control/, /Notices/, /Disagreements and governing law/, /General/,
+  // Protections for the client...
+  /A fixed price/, /refund/i, /source code/, /confirm our bank details/, /never change our bank details by email alone/,
+  /never ask for your passwords/, /We will not lock, disable or withhold/, /You may leave at any time/,
+  // ...and for EasyDev.
+  /pause work until it is received/, /treat it as accepted/, /cannot promise business results/, /authorised to bind/,
+  /Neither side is liable to the other for indirect/, /This cap does not reduce any refund/,
   /Digital Personal Data Protection Act/, /Information Technology Act, 2000/, /Mediation Act/, /courts at Mumbai/,
 ];
 const REQUIRED = {
   proposal: [
-    /A Note From Us/, /What We Will Build/, /How the Work Will Run/, /Development Investment/, /Launch & Setup/,
+    /A Note From Us/, /The Deal in Plain Words/, /What you can count on from us/, /What we ask of you/, /What protects both of us/, /Who you are dealing with/, /What We Will Build/, /How the Work Will Run/, /Development Investment/, /Launch & Setup/,
     /Optional Care/, /Investment Summary/, /What We Need From You/, /What Is Not Included/, /After Launch/, /Terms of the Agreement/,
     /Next Steps/, /Acceptance/, /valid until/, ...CLAUSES,
   ],
-  contract: [/SERVICE AGREEMENT/, /1\. The Project/, /2\. Price/, /3\. Terms of the Agreement/, /Signatures/, ...CLAUSES],
-  quotation: [/Key Terms/, /Not Included/, /How to Accept/, /Valid Until/, /Acceptance/],
-  invoice: [/How to Pay/, /Payment Due Date|Due:/i, /Billed To/i],
+  contract: [/SERVICE AGREEMENT/, /1\. The Project/, /2\. Price/, /3\. The Deal in Plain Words/, /4\. Terms of the Agreement/, /Signatures/, /What you can count on from us/, /Who you are dealing with/, ...CLAUSES],
+  quotation: [/Stay safe/, /confirm our bank details/, /Key Terms/, /Not Included/, /How to Accept/, /Valid Until/, /Acceptance/],
+  invoice: [/Stay safe/, /never change our bank details by email alone/, /How to Pay/, /Payment Due Date|Due:/i, /Billed To/i],
 };
 
 function extract(buf) {
@@ -201,4 +207,21 @@ test('dates are printed in India time, not server (UTC) time', { skip }, async (
   assert.match(text, /Dec 21, 2026/);
   assert.match(text, /Jan 5, 2027/);
   assert.doesNotMatch(text, /Dec 20, 2026/);
+});
+
+test('AI projects carry the human-review clause; other projects do not', { skip }, async () => {
+  const mk = (projectType) => buildProposalPdfBuffer({ documentType: 'contract', clientName: 'Ai Check', projectName: 'AI', projectType, currency: 'INR', quotedAmount: 90000 });
+  const ai = extract(await mk('ai_agents')).text;
+  const web = extract(await mk('website')).text;
+  assert.match(ai, /AI output can be wrong/);
+  assert.doesNotMatch(web, /AI output can be wrong/);
+});
+
+test('"Who you are dealing with" shows only details that are really configured', { skip }, async () => {
+  const { text } = extract(await buildProposalPdfBuffer({ documentType: 'proposal', clientName: 'Who Check', projectName: 'Who', currency: 'INR', quotedAmount: 50000 }));
+  assert.match(text, /contact@easydev\.in/);
+  assert.match(text, /Kishor Sarkar/);
+  // GSTIN/PAN come from configuration; the template must never print a made-up one.
+  if (!process.env.AGENCY_GSTIN) assert.doesNotMatch(text, /GSTIN:\s*\d{2}[A-Z]{5}/);
+  if (!process.env.AGENCY_PAN) assert.doesNotMatch(text, /PAN:\s*[A-Z]{5}\d{4}[A-Z]/);
 });

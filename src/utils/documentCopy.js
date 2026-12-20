@@ -21,6 +21,7 @@ export const TERMS = {
 	warrantyDays: 30,
 	careNoticeDays: 30,
 	cureDays: 7,
+	lateDeliveryDays: 30,
 	confidentialityYears: 3,
 	negotiationDays: 15,
 	hourlyRateInr: 1500,
@@ -42,6 +43,8 @@ export function termsGroups(d) {
 	const ms = d.milestones;
 	const a = d.agency;
 	const clientEmail = d.clientEmail || "the email address the Client gave us";
+	const isAi = /\bAI\b|Automation/i.test(d.projectTypeLabel || "");
+	const site = (a.website || "www.easydev.in").replace(/^https?:\/\//, "");
 
 	return [
 		[
@@ -50,6 +53,15 @@ export function termsGroups(d) {
 				`This document, once accepted by the Client, is the agreement between ${a.name} ("EasyDev", "we") and ${d.company} ("the Client", "you") for the project described in it.`,
 				`It sits alongside our standard Terms & Conditions at ${a.website || "www.easydev.in"}/terms. Where the two differ, this document wins for this project. Anything it does not cover follows those Terms.`,
 				"It is written in plain language on purpose. Either side may ask a lawyer to review it before signing.",
+			],
+		],
+		[
+			"Our commitments to you",
+			[
+				"A fixed price. The price in this document is the price. We will not add charges that are not written here. Anything extra is quoted in writing first and starts only when you approve it.",
+				"Honest, early updates. You deal with the people doing the work. If something is going wrong or running late, we tell you as soon as we know, not after a deadline has passed.",
+				"Your work and your data stay yours. What we create for you becomes yours when you have paid for it, your data is never held back, and nothing is switched off to make you stay.",
+				`No lock-in and no surprises. There are no hidden fees. The optional Care plan runs month to month and you can end it with ${TERMS.careNoticeDays} days' written notice.`,
 			],
 		],
 		[
@@ -72,6 +84,14 @@ export function termsGroups(d) {
 			],
 		],
 		[
+			"Paying safely",
+			[
+				`We ask for payment only against an invoice sent from ${a.email}. Before your first payment, please confirm our bank details with us by phone, using the number on ${site}. We will never change our bank details by email alone.`,
+				"If you receive a message that seems to come from us asking you to pay into a different account, do not pay. Tell us straight away. We will never ask for your passwords, one-time codes, card numbers or net-banking logins.",
+				"Each payment is for the stage it is invoiced for, as set out above, and we confirm every payment we receive in writing.",
+			],
+		],
+		[
 			"Timeline and what we need from you",
 			[
 				`The estimated timeline is ${d.timeline}, counted from the day we receive the first payment and the material we need to begin.`,
@@ -83,7 +103,14 @@ export function termsGroups(d) {
 			"Review, acceptance and revisions",
 			[
 				`Each stage is shown to you for review. Feedback that stays within the agreed scope is included, for up to ${TERMS.revisionRounds} rounds of revisions unless the scope says otherwise.`,
-				`If we tell you a deliverable is ready and we hear nothing for ${TERMS.deemedAcceptanceBusinessDays} business days, we will treat it as accepted. This does not affect your warranty.`,
+				`If we tell you a deliverable is ready and we hear nothing for ${TERMS.deemedAcceptanceBusinessDays} business days, or you launch it or start using it, we will treat it as accepted. This does not affect your warranty.`,
+			],
+		],
+		[
+			"If we are late",
+			[
+				"If we expect to miss the estimated date for a reason within our control, we will tell you as soon as we know and give you a revised date.",
+				`If we are more than ${TERMS.lateDeliveryDays} days past the estimated date for a reason within our control, you may end the engagement and be refunded the unearned part of what you have paid, as set out in "Ending the engagement". Delays caused by late inputs or feedback from you do not count.`,
 			],
 		],
 		[
@@ -106,6 +133,14 @@ export function termsGroups(d) {
 				"When the final payment has been received, we assign to you the ownership of the custom work we created for you, in a short written assignment. Until then we own it and you may use it only for review and testing.",
 				"We keep our pre-existing tools, code libraries and methods. Where they are part of what we deliver, you receive a non-exclusive, perpetual licence to use them as part of your project.",
 				"Open-source components stay under their own licences. Your content, data and brand remain yours throughout.",
+			],
+		],
+		[
+			"Handover and leaving",
+			[
+				"When the final payment is received you get the source code for the custom work, the admin logins, and short written guidance for running it.",
+				"You may leave at any time. We will give reasonable help in moving your project to another provider at no charge, and quote any larger migration work in writing first.",
+				"We will not lock, disable or withhold anything you have paid for.",
 			],
 		],
 		[
@@ -145,10 +180,19 @@ export function termsGroups(d) {
 			],
 		],
 		[
+			"What we can and cannot promise",
+			[
+				"We build what is described here to a professional standard. We cannot promise business results such as search rankings, traffic, sales or enquiries, because they depend on things outside our control. We will never promise you a specific number.",
+				...(isAi
+					? ["AI output can be wrong, incomplete or inappropriate. A person at the Client must review anything important before it is sent or relied on, and the Client is responsible for decisions made using AI output. We will help you set up that review."]
+					: []),
+			],
+		],
+		[
 			"Limits on liability",
 			[
 				"Neither side is liable to the other for indirect or consequential loss, such as lost profit, lost business or lost data.",
-				"EasyDev's total liability under this agreement is limited to the fees the Client has paid for this engagement. For this project this replaces the liability cap in our standard Terms. Nothing here limits liability that the law does not allow to be limited, such as fraud or wilful misconduct.",
+				"EasyDev's total liability under this agreement is limited to the fees the Client has paid for this engagement. For this project this replaces the liability cap in our standard Terms. This cap does not reduce any refund owed under \"Ending the engagement\". Nothing here limits liability that the law does not allow to be limited, such as fraud or wilful misconduct.",
 			],
 		],
 		[
@@ -181,6 +225,7 @@ export function termsGroups(d) {
 			"General",
 			[
 				"This document and our Terms & Conditions are the whole agreement and replace earlier discussions and proposals. Changes must be in writing and agreed by both sides.",
+				"The person signing for the Client confirms they are authorised to bind the organisation named in this document. EasyDev and the Client are independent parties: neither is the other's employee, partner or agent. Each side keeps a copy of the signed agreement.",
 				"Neither side may transfer its rights or duties without the other's written consent. If part of this agreement is found unenforceable, the rest stays in force. A delay in enforcing a right is not a waiver of it.",
 				"Electronic signatures and click-to-accept confirmations are valid and binding, as the Information Technology Act, 2000 allows. If stamp duty applies in your state, each side will cooperate in having it paid.",
 			],
@@ -270,6 +315,7 @@ export function quotationKeyTerms(d) {
 		`Changes to the scope are quoted in writing first and charged at ${hourlyRate(d)} for small changes.`,
 		`We fix defects in what we deliver for ${TERMS.warrantyDays} days after handover at no charge.`,
 		"Ownership of the custom work passes to you when the final payment is received. We keep our pre-existing tools and give you a licence to use them with your project.",
+		`Stay safe: before your first payment, confirm our bank details with us by phone. We never change them by email alone and never ask for passwords or one-time codes.`,
 		`The full terms are in the proposal or service agreement we send on acceptance, and in our Terms & Conditions at ${d.agency.website || "www.easydev.in"}/terms.`,
 	];
 }
@@ -283,6 +329,7 @@ export function quotationHowToAccept(d) {
 
 export function invoiceTerms(d) {
 	return [
+		`Stay safe: if this is your first payment to us, confirm our bank details by phone before paying, using the number on ${(d.agency.website || "www.easydev.in").replace(/^https?:\/\//, "")}. We never change our bank details by email alone, and we never ask for passwords or one-time codes.`,
 		`Please pay within ${TERMS.invoiceDueDays} days of the invoice date, using the reference shown above so we can match your payment.`,
 		`If a payment is more than ${TERMS.pauseAfterLateDays} days late we may pause work after telling you in writing.`,
 		d.gstRate > 0
@@ -290,4 +337,45 @@ export function invoiceTerms(d) {
 			: "No GST is charged on this invoice. If you deduct TDS, please send the Form 16A.",
 		"Questions about this invoice? Reply to the email it came with and we will sort it out.",
 	];
+}
+
+/** The deal in plain words: what each side gets and gives, and what protects both. */
+export function dealInPlainWords(d) {
+	return {
+		fromUs: [
+			"A fixed price. Nothing is added unless you approve it in writing first.",
+			"Work shown to you in stages, with each payment tied to visible progress.",
+			"A refund of the unearned part of what you have paid if we stop, or fail to deliver an agreed stage.",
+			"Ownership of what we build for you, with the source code and logins at handover.",
+			"Your data and your name are never used or shown without your say-so.",
+		],
+		fromYou: [
+			"Pay each stage on time.",
+			"Give us the content, decisions and feedback we ask for, when we ask.",
+			"Tell us early if your plans change.",
+			"Only give us material you are allowed to use.",
+		],
+		protectsBoth: [
+			"Everything is in writing before any work starts.",
+			"Payment is in three stages, so neither side is far ahead of the other.",
+			"Changes are priced and agreed before the work, never after.",
+			"Disagreements go to a conversation, then mediation, before any court.",
+			"You confirm our bank details by phone before you first pay.",
+		],
+	};
+}
+
+/** Who the client is dealing with, so they can check us. Optional fields appear only when configured. */
+export function whoYouAreDealingWith(d) {
+	const a = d.agency;
+	return [
+		["Business", a.name],
+		["Run by", `${a.founder}, ${a.title}`],
+		["Address", a.address],
+		["Email", a.email],
+		["Phone", a.phone],
+		["Website", a.website],
+		...(a.gstin ? [["GSTIN", a.gstin]] : []),
+		...(a.pan ? [["PAN", a.pan]] : []),
+	].filter(([, v]) => v);
 }

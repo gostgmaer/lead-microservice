@@ -10,7 +10,7 @@
  * Supports optional Unicode TTF fonts (DejaVuSans) for native ₹ glyph rendering
  * and attaches an ESIGN Verification Certificate when `signatureCertificate` is provided.
  */
-import { termsGroups, workPhases, clientResponsibilities, notIncluded, assumptions, nextSteps, quotationKeyTerms, quotationHowToAccept, invoiceTerms, TERMS } from "./documentCopy.js";
+import { termsGroups, workPhases, clientResponsibilities, notIncluded, assumptions, nextSteps, quotationKeyTerms, quotationHowToAccept, invoiceTerms, dealInPlainWords, whoYouAreDealingWith, TERMS } from "./documentCopy.js";
 import fs from "fs";
 import PDFDocument from "pdfkit";
 import { installScriptFallback } from "./pdfScriptFonts.js";
@@ -995,6 +995,21 @@ function renderSignatureCertificate(doc, r, d, ctx) {
 }
 
 // Shared contract-terms section
+function renderPlainDeal(doc, r, d, ctx, sectionNo, titleText) {
+	const w = dealInPlainWords(d);
+	const who = whoYouAreDealingWith(d);
+	r.sectionTitle(sectionNo, titleText, { minBody: 28 + r.measureBullets(w.fromUs) });
+	r.para("Before the detail, here is the whole deal in a few lines. We want it to be fair to both of us.");
+	r.subhead("What you can count on from us", { minBody: r.measureBullets(w.fromUs) });
+	r.bullets(w.fromUs);
+	r.subhead("What we ask of you", { minBody: r.measureBullets(w.fromYou) });
+	r.bullets(w.fromYou);
+	r.subhead("What protects both of us", { minBody: r.measureBullets(w.protectsBoth) });
+	r.bullets(w.protectsBoth);
+	r.subhead("Who you are dealing with", { minBody: who.length * 16 });
+	who.forEach(([k, v]) => r.kv(`${k}:`, String(v)));
+}
+
 function renderContractTerms(doc, r, d, ctx, sectionNo, titleText = "Terms of the Agreement") {
 	const groups = termsGroups(d);
 	const prefix = sectionNo ?? parseInt(titleText, 10);
@@ -1196,12 +1211,14 @@ function renderProposal(doc, r, d, ctx) {
 	doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(`${d.agency.title}, ${d.agency.name}\n${d.agency.email}${d.agency.phone ? "  ·  " + d.agency.phone : ""}`, left, doc.y + 2);
 	doc.y += 14;
 
+	renderPlainDeal(doc, r, d, ctx, 2, "The Deal in Plain Words");
+
 	const sec2BodyH =
 		54 +
 		(d.projectSummary ? 26 + r.measurePara(d.projectSummary) : 0) +
 		26 +
 		r.measureBullets(d.overviewIncludes);
-	r.sectionTitle(2, "What We Will Build", {
+	r.sectionTitle(3, "What We Will Build", {
 		minBody: sec2BodyH <= r.printableH - 60 ? sec2BodyH : 110,
 	});
 	r.kv("Type of project:", d.projectTypeLabel);
@@ -1216,7 +1233,7 @@ function renderProposal(doc, r, d, ctx) {
 
 	const phases = workPhases(d);
 	const phaseLines = phases.map((p) => `${p.title}: ${p.body}`);
-	r.sectionTitle(3, "How the Work Will Run", { minBody: Math.min(r.measureBullets(phaseLines), r.printableH - 60) });
+	r.sectionTitle(4, "How the Work Will Run", { minBody: Math.min(r.measureBullets(phaseLines), r.printableH - 60) });
 	phases.forEach((p) => {
 		r.subhead(p.title, { minBody: r.measurePara(p.body) });
 		r.para(p.body);
@@ -1226,7 +1243,7 @@ function renderProposal(doc, r, d, ctx) {
 	const devRows = d.devItems.map((i) => [i.component, i.description || "—", m(i.amount)]);
 	const devTotalRow = ["Total Development Cost", "", m(d.developmentTotal)];
 	const devTableH = r.measureTable(devCols, devRows, { totalRow: devTotalRow });
-	r.sectionTitle(4, "Development Investment", {
+	r.sectionTitle(5, "Development Investment", {
 		minBody: devTableH <= r.printableH - 60 ? devTableH : 84,
 	});
 	r.table(devCols, devRows, { totalRow: devTotalRow });
@@ -1236,7 +1253,7 @@ function renderProposal(doc, r, d, ctx) {
 	const launchTotalRow = ["Total Setup Cost", m(d.launchTotal)];
 	const launchHasTable = d.launchItems.length > 0 || d.launchTotal > 0;
 	const launchH = launchHasTable ? r.measureTable(launchCols, launchRows, { totalRow: launchTotalRow }) : 30;
-	r.sectionTitle(5, "Launch & Setup", {
+	r.sectionTitle(6, "Launch & Setup", {
 		minBody: launchH <= r.printableH - 60 ? launchH : 84,
 	});
 	if (launchHasTable) {
@@ -1246,7 +1263,7 @@ function renderProposal(doc, r, d, ctx) {
 	}
 
 	const sec6BodyH = 22 + r.measureBullets(d.hostingIncludes) + 22 + r.measureBullets(d.maintenanceIncludes) + 60;
-	r.sectionTitle(6, "Optional Care: Hosting & Maintenance", {
+	r.sectionTitle(7, "Optional Care: Hosting & Maintenance", {
 		minBody: sec6BodyH <= r.printableH - 60 ? sec6BodyH : 120,
 	});
 	r.para("This part is optional. If you choose it, we keep your project hosted, secure and working after launch for a fixed monthly fee.");
@@ -1269,18 +1286,18 @@ function renderProposal(doc, r, d, ctx) {
 	const sumCols = [{ label: "What", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }];
 	const sumTotalRow = [`${d.termYears}-year total, with optional Care`, m(d.proposalSubtotal)];
 	const sumTableH = r.measureTable(sumCols, summaryRows, { totalRow: sumTotalRow });
-	r.sectionTitle(7, "Investment Summary", {
+	r.sectionTitle(8, "Investment Summary", {
 		minBody: sumTableH <= r.printableH - 60 ? sumTableH : 96,
 	});
 	r.table(sumCols, summaryRows, { totalRow: sumTotalRow });
 
 	const needs = clientResponsibilities();
-	r.sectionTitle(8, "What We Need From You", { minBody: r.measureBullets(needs) });
+	r.sectionTitle(9, "What We Need From You", { minBody: r.measureBullets(needs) });
 	r.bullets(needs);
 
 	const notIn = notIncluded();
 	const assume = assumptions(d);
-	r.sectionTitle(9, "What Is Not Included, and Our Assumptions", { minBody: Math.min(r.measureBullets(notIn) + 24, r.printableH - 60) });
+	r.sectionTitle(10, "What Is Not Included, and Our Assumptions", { minBody: Math.min(r.measureBullets(notIn) + 24, r.printableH - 60) });
 	r.subhead("Not included unless the scope says so", { minBody: r.measureBullets(notIn) });
 	r.bullets(notIn);
 	r.subhead("Assumptions", { minBody: r.measureBullets(assume) });
@@ -1291,17 +1308,17 @@ function renderProposal(doc, r, d, ctx) {
 		"Support: the optional Care plan gives you business-hours email support with a target of replying within one business day. We do not offer 24/7 cover or a guaranteed fix time.",
 		"Security: encrypted connections (HTTPS), enquiry data encrypted at rest, no passwords shared by email or chat, and temporary access removed at handover. EasyDev does not hold SOC 2 or ISO 27001 certification, and we will not claim it.",
 	];
-	r.sectionTitle(10, "After Launch: Warranty and Support", { minBody: r.measureBullets(after) });
+	r.sectionTitle(11, "After Launch: Warranty and Support", { minBody: r.measureBullets(after) });
 	r.bullets(after);
 
-	renderContractTerms(doc, r, d, ctx, 11, "Terms of the Agreement");
+	renderContractTerms(doc, r, d, ctx, 12, "Terms of the Agreement");
 
 	const steps = nextSteps(d);
-	r.sectionTitle(12, "Next Steps", { minBody: r.measureBullets(steps) });
+	r.sectionTitle(13, "Next Steps", { minBody: r.measureBullets(steps) });
 	r.bullets(steps);
 
 	signatureLines(doc, r, d, ctx, {
-		sectionNo: 13,
+		sectionNo: 14,
 		sectionTitle: "Acceptance",
 		intro: "By signing below, on paper or electronically through our secure proposal page, the Client confirms it has read this proposal and accepts the scope, prices and terms in it.",
 	});
@@ -1466,11 +1483,11 @@ function renderInvoice(doc, r, d, ctx) {
 			: d.agency.gstin
 				? "Tax notice: zero-rated export under LUT or exempt supply, so no GST is charged. Please keep the e-FIRA or bank advice."
 				: "Tax notice: EasyDev is not registered for GST, so no GST is charged. If you deduct TDS, please send the Form 16A.",
-		...invoiceTerms(d).filter((t) => /late|Questions/.test(t)),
+		...invoiceTerms(d).filter((t) => /Stay safe|late|Questions/.test(t)),
 	];
 	const bankPara = d.agency.bank || d.agency.upiId
 		? [d.agency.bank, d.agency.upiId ? `UPI ID: ${d.agency.upiId}` : ""].filter(Boolean).join("\n")
-		: `Remit via Bank Transfer / UPI using Invoice Reference "${d.documentNumber}" (details available via ${d.agency.email}).`;
+		: `Pay by bank transfer or UPI, quoting reference "${d.documentNumber}". Our payment details are in the email this invoice came with; please confirm them with us by phone before you pay for the first time.`;
 	const payInstH = r.measurePara(bankPara) + r.measureBullets(invBullets) + (d.notes ? 26 + r.measurePara(d.notes) : 0);
 	r.sectionTitle(null, "How to Pay", {
 		minBody: payInstH <= r.printableH - 60 ? payInstH : r.measurePara(bankPara) + 64,
@@ -1557,16 +1574,18 @@ function renderContract(doc, r, d, ctx) {
 	});
 	r.table(contractCols, contractRows, { totalRow: contractTotalRow });
 
-	renderContractTerms(doc, r, d, ctx, null, "3. Terms of the Agreement");
+	renderPlainDeal(doc, r, d, ctx, null, "3. The Deal in Plain Words");
+
+	renderContractTerms(doc, r, d, ctx, null, "4. Terms of the Agreement");
 
 	if (d.notes) {
-		r.sectionTitle(null, "4. Additional Notes", { minBody: Math.min(r.measurePara(d.notes), r.printableH - 60) });
+		r.sectionTitle(null, "5. Additional Notes", { minBody: Math.min(r.measurePara(d.notes), r.printableH - 60) });
 		r.para(d.notes);
 	}
 
 	signatureLines(doc, r, d, ctx, {
 		sectionNo: null,
-		sectionTitle: d.notes ? "5. Signatures" : "4. Signatures",
+		sectionTitle: d.notes ? "6. Signatures" : "5. Signatures",
 		intro: `By signing, both sides agree to this Service Agreement and to the Terms & Conditions at ${d.agency.website}/terms, with effect from ${formatDate(d.issueDate)}. Either side may ask a lawyer to read it before signing.`,
 	});
 }
