@@ -260,3 +260,18 @@ test('proposal send/revise validators reject a validUntil in the past', async ()
     assert.ok(!(await run(chain, tomorrow)).includes('validUntil'));
   }
 });
+
+// ── PDF/proposal minting routes must be staff-only ──
+import { requireStaffWrite } from '../src/middleware/requireStaffWrite.js';
+
+test('upload routes staff guard: rejects anon and customers, allows staff', () => {
+  const run = (user) => {
+    const res = { code: null, status(c) { this.code = c; return this; }, json() { return this; } };
+    let nexted = false;
+    requireStaffWrite({ user }, res, () => { nexted = true; });
+    return { code: res.code, nexted };
+  };
+  assert.equal(run(undefined).code, 401);
+  assert.deepEqual(run({ permissions: ['lead:create', 'lead:read'], roles: ['member'] }), { code: 403, nexted: false });
+  assert.equal(run({ permissions: ['lead:update'], roles: ['admin'] }).nexted, true);
+});
