@@ -275,3 +275,57 @@ test('upload routes staff guard: rejects anon and customers, allows staff', () =
   assert.deepEqual(run({ permissions: ['lead:create', 'lead:read'], roles: ['member'] }), { code: 403, nexted: false });
   assert.equal(run({ permissions: ['lead:update'], roles: ['admin'] }).nexted, true);
 });
+
+test('validateUpdateLead rejects objects and over-long values instead of storing "[object Object]"', async () => {
+  const { validateUpdateLead } = await import('../src/validation/leadValidation.js');
+  const run = async (body) => {
+    const req = { body, headers: {}, get: () => undefined };
+    let status = null;
+    const res = { status(c) { status = c; return this; }, json() { return this; } };
+    for (const mw of validateUpdateLead) {
+      let called = false;
+      await mw(req, res, () => { called = true; });
+      if (!called) break;
+    }
+    return status;
+  };
+  assert.equal(await run({ firstName: { a: 1 } }), 422);
+  assert.equal(await run({ lastName: 'x'.repeat(500) }), 422);
+  assert.equal(await run({ company: ['a'] }), 422);
+  assert.equal(await run({ tags: Array(40).fill('t') }), 422);
+  assert.equal(await run({ firstName: 'Asha', company: 'Verma Pvt Ltd', tags: ['vip'] }), null);
+});
+
+test('assertProposalInputSane blocks zero qty, negative amounts, oversized discount and absurd tax', async () => {
+  const { assertProposalInputSane } = await import('../src/utils/proposalInput.js');
+  const ok = { development: { items: [{ component: 'A', qty: 2, amount: 500 }] }, discount: 100, gstRate: 18 };
+  assert.doesNotThrow(() => assertProposalInputSane(ok));
+  assert.throws(() => assertProposalInputSane({ development: { items: [{ qty: 0, amount: 1000 }] } }), /quantity/);
+  assert.throws(() => assertProposalInputSane({ development: { items: [{ qty: 1, amount: -5 }] } }), /amount/);
+  assert.throws(() => assertProposalInputSane({ development: { items: [{ qty: 1, amount: 100 }] }, discount: 500 }), /Discount/);
+  assert.throws(() => assertProposalInputSane({ quotedAmount: 1000, discount: -1 }), /Discount/);
+  assert.throws(() => assertProposalInputSane({ quotedAmount: 1000, gstRate: 180 }), /Tax rate/);
+});
+
+test('splitRuns routes Indic characters to script runs and keeps Latin/punctuation in the base font', async () => {
+  const { splitRuns, hasIndic } = await import('../src/utils/pdfScriptFonts.js');
+  assert.equal(hasIndic('Plain Latin, ₹5,000 — ok'), false);
+  assert.equal(hasIndic('शर्मा'), true);
+  const runs = splitRuns('Ravi शर्मा, রাহুল 5');
+  assert.deepEqual(runs.map((r) => r.script), [null, 'devanagari', null, 'bengali', null]);
+  assert.equal(runs.map((r) => r.text).join(''), 'Ravi शर्मा, রাহুল 5');
+  // ZWJ inside a conjunct must stay with its script run
+  assert.equal(splitRuns('क्\u200Dष').length, 1);
+});
+
+test('proposalPdf renders Indian-language client names and long Indic notes without throwing or overflowing', async () => {
+  const { buildProposalPdfBuffer } = await import('../src/utils/proposalPdf.js');
+  const long = 'कृपया ध्यान दें: भुगतान अग्रिम होगा। '.repeat(40);
+  for (const documentType of ['proposal', 'quotation', 'invoice', 'contract']) {
+    const buf = await buildProposalPdfBuffer({
+      documentType, clientName: 'शर्मा लॉजिस्टिक्स', projectName: 'தமிழ் வலைத்தளம் ગુજરાતી', currency: 'INR',
+      development: { items: [{ component: 'বাংলা ওয়েবসাইট', description: 'पूरा पोर्टल', qty: 1, amount: 50000 }] }, notes: long,
+    });
+    assert.equal(buf.subarray(0, 5).toString('utf8'), '%PDF-', documentType);
+  }
+});

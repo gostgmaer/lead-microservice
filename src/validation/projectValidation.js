@@ -53,6 +53,7 @@ export const validateMilestone = [
   body('status').optional().isIn(MILESTONE_STATUS_ENUM),
   body('dueDate').optional({ values: 'falsy' }).isISO8601(),
   body('deliverables').optional().isArray(),
+  body('amount').optional({ nullable: true }).isFloat({ min: 0 }).withMessage('amount must be zero or more'),
   handleValidationErrors,
 ];
 
@@ -62,6 +63,7 @@ export const validateUpdateMilestone = [
   body('status').optional().isIn(MILESTONE_STATUS_ENUM),
   body('dueDate').optional({ values: 'falsy' }).isISO8601(),
   body('deliverables').optional().isArray(),
+  body('amount').optional({ nullable: true }).isFloat({ min: 0 }).withMessage('amount must be zero or more'),
   handleValidationErrors,
 ];
 

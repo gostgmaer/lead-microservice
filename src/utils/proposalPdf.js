@@ -12,6 +12,7 @@
  */
 import fs from "fs";
 import PDFDocument from "pdfkit";
+import { installScriptFallback } from "./pdfScriptFonts.js";
 
 // ─── Palette ──────────────────────────────────────────────────────────────────
 const INK = "#1f2937";
@@ -1591,6 +1592,8 @@ export function buildProposalPdfBuffer(input = {}) {
 					doc.registerFont("BodyBold", UNICODE_BOLD_PATH);
 					FONT = "Body";
 					FONT_BOLD = "BodyBold";
+					// Devanagari/Bengali/Gujarati/Tamil names need their own fonts (DejaVu has no such glyphs).
+					installScriptFallback(doc, { bold: FONT_BOLD });
 				} catch {
 					FONT = "Helvetica";
 					FONT_BOLD = "Helvetica-Bold";

@@ -12,6 +12,12 @@ const EMAIL_NORMALIZE_OPTIONS = {
   gmail_convert_googlemaildotcom: false,
 };
 
+// Document links are emailed to clients and opened from the portal: outside local dev they must be https.
+export const documentUrlOptions = () => ({
+  require_protocol: true,
+  protocols: process.env.NODE_ENV === 'production' ? ['https'] : ['http', 'https'],
+});
+
 export const handleValidationErrors = (req, res, next) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -86,7 +92,7 @@ const notInPast = (value) => {
 };
 
 export const validateSendProposal = [
-  body('proposalUrl').trim().notEmpty().isURL().withMessage('Valid proposal URL is required'),
+  body('proposalUrl').trim().notEmpty().isURL(documentUrlOptions()).withMessage('Valid proposal URL is required'),
   body('quotedAmount').optional().isFloat({ min: 0 }).withMessage('quotedAmount must be a positive number'),
   body('quotedCurrency').optional().isLength({ min: 3, max: 3 }).isAlpha().withMessage('quotedCurrency must be a 3-letter currency code'),
   body('validUntil').optional().isISO8601().toDate().withMessage('validUntil must be a valid date').bail().custom(notInPast),
@@ -98,7 +104,7 @@ export const validateSendProposal = [
 ];
 
 export const validateReviseProposal = [
-  body('proposalUrl').trim().notEmpty().isURL().withMessage('Valid proposal URL is required'),
+  body('proposalUrl').trim().notEmpty().isURL(documentUrlOptions()).withMessage('Valid proposal URL is required'),
   body('revisionNote').trim().notEmpty().isLength({ max: 1000 }).withMessage('Revision note is required (max 1000 chars)'),
   body('quotedAmount').optional().isFloat({ min: 0 }),
   body('quotedCurrency').optional().isLength({ min: 3, max: 3 }).isAlpha(),
@@ -111,7 +117,7 @@ export const validateReviseProposal = [
 ];
 
 export const validateSendInvoice = [
-  body('invoiceUrl').trim().notEmpty().isURL().withMessage('Valid invoice URL is required'),
+  body('invoiceUrl').trim().notEmpty().isURL(documentUrlOptions()).withMessage('Valid invoice URL is required'),
   body('invoiceNumber').optional().trim().isLength({ max: 60 }),
   body('quotedAmount').optional().isFloat({ min: 0 }),
   body('quotedCurrency').optional().isLength({ min: 3, max: 3 }).isAlpha(),
@@ -141,7 +147,7 @@ export const validateDeclineProposal = [
 ];
 
 export const validateSendContract = [
-  body('contractUrl').trim().notEmpty().isURL().withMessage('Valid contract URL is required'),
+  body('contractUrl').trim().notEmpty().isURL(documentUrlOptions()).withMessage('Valid contract URL is required'),
   body('message').optional().trim().isLength({ max: 2000 }),
   body('attachmentName').optional().trim().isLength({ max: 200 }),
   handleValidationErrors,
@@ -174,12 +180,17 @@ export const validateStatusTransition = [
 ];
 
 export const validateUpdateLead = [
-  body('firstName').optional().trim().notEmpty(),
-  body('lastName').optional().trim().notEmpty(),
-  body('email').optional().trim().isEmail().normalizeEmail(EMAIL_NORMALIZE_OPTIONS),
-  body('phone').optional().trim(),
-  body('company').optional().trim(),
-  body('subject').optional().trim().isLength({ max: 200 }),
+  // isString() first: .trim() would otherwise stringify an object to "[object Object]" and store it.
+  body('firstName').optional().isString().withMessage('firstName must be text').trim().notEmpty().isLength({ max: 100 }).withMessage('firstName must be 1-100 characters'),
+  body('lastName').optional().isString().withMessage('lastName must be text').trim().notEmpty().isLength({ max: 100 }).withMessage('lastName must be 1-100 characters'),
+  body('email').optional().isString().trim().isEmail().normalizeEmail(EMAIL_NORMALIZE_OPTIONS),
+  body('phone').optional({ nullable: true }).isString().withMessage('phone must be text').trim().isLength({ max: 40 }).withMessage('phone must be up to 40 characters'),
+  body('company').optional({ nullable: true }).isString().withMessage('company must be text').trim().isLength({ max: 200 }).withMessage('company must be up to 200 characters'),
+  body('jobTitle').optional({ nullable: true }).isString().trim().isLength({ max: 150 }),
+  body('city').optional({ nullable: true }).isString().trim().isLength({ max: 120 }),
+  body('timezone').optional({ nullable: true }).isString().trim().isLength({ max: 100 }),
+  body('linkedIn').optional({ nullable: true }).isString().trim().isLength({ max: 300 }),
+  body('subject').optional().isString().trim().isLength({ max: 200 }),
   body('budget').optional().isIn(BUDGET_ENUM),
   body('timeline').optional().isIn(TIMELINE_ENUM),
   body('projectType').optional().isIn(PROJECT_TYPE_ENUM),
@@ -190,7 +201,8 @@ export const validateUpdateLead = [
   body('internalNotes').optional({ nullable: true }).isString().isLength({ max: 10000 }),
   body('pipelineStage').optional().trim(),
   body('nextFollowUp').optional().isISO8601().toDate(),
-  body('tags').optional().isArray(),
+  body('tags').optional().isArray({ max: 30 }).withMessage('tags must be a list of up to 30 items'),
+  body('tags.*').optional().isString().trim().isLength({ min: 1, max: 50 }).withMessage('each tag must be 1-50 characters'),
   body('assignedTo').optional().isMongoId(),
   body('priority').optional().isIn(PRIORITY_ENUM).withMessage('Invalid priority'),
   body('referralSource').optional().isString().isLength({ max: 200 }),

@@ -326,6 +326,8 @@ export async function getLeads(tenantId, { page = 1, limit = 20, status, priorit
     else if (followUp === 'none') { query.nextFollowUp = null; }
   }
   if (status) query.status = status;
+  // Archiving soft-deletes the lead; the Archived view must be able to see those (and only those).
+  if (status === 'archived') query.isDeleted = true;
   if (priority) query.priority = priority;
   if (source) query.source = source;
   if (brand) query.brand = brand;
@@ -335,6 +337,14 @@ export async function getLeads(tenantId, { page = 1, limit = 20, status, priorit
 
 export async function getLeadById(id, tenantId) {
   const lead = await Lead.findOne({ _id: id, tenantId, isDeleted: false });
+  if (!lead) throw AppError.notFound('Lead not found');
+  return lead;
+}
+
+// Read-only variant for the detail view: archived leads (soft-deleted) stay viewable so they can be
+// reviewed and restored. Mutating paths keep using getLeadById, so an archived lead cannot be edited.
+export async function getLeadForView(id, tenantId) {
+  const lead = await Lead.findOne({ _id: id, tenantId, $or: [{ isDeleted: false }, { status: 'archived' }] });
   if (!lead) throw AppError.notFound('Lead not found');
   return lead;
 }

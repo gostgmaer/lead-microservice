@@ -1,6 +1,7 @@
 import express from "express";
 import path from "path";
 import { authenticate } from "../middleware/auth.js";
+import { assertProposalInputSane } from "../utils/proposalInput.js";
 import { requireStaffWrite } from "../middleware/requireStaffWrite.js";
 import { BadRequestError } from "../utils/errors.js";
 import { uploadFile } from "../utils/storage.js";
@@ -92,6 +93,7 @@ router.post("/proposal-pdf", authenticate, requireStaffWrite, async (req, res, n
 	try {
 		const { fileName } = req.body || {};
 		assertHasDevelopmentAmount(req.body);
+		assertProposalInputSane(req.body);
 
 		const buffer = await buildProposalPdfBuffer(req.body);
 		if (!buffer || buffer.length === 0) {
@@ -120,6 +122,7 @@ router.post("/proposal-pdf", authenticate, requireStaffWrite, async (req, res, n
 router.post("/proposal-pdf/preview", authenticate, requireStaffWrite, async (req, res, next) => {
 	try {
 		assertHasDevelopmentAmount(req.body);
+		assertProposalInputSane(req.body);
 
 		const buffer = await buildProposalPdfBuffer(req.body);
 		if (!buffer || buffer.length === 0) {
