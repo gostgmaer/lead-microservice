@@ -36,7 +36,13 @@ const router = Router();
 
 // ─── Rate limiters ────────────────────────────────────────────────────────────
 const leadSubmitLimiter = leadRateLimit({ maxAttempts: 10, windowMs: 15 * 60 * 1000, action: 'lead_submit' });
-const leadContactLimiter = leadRateLimit({ maxAttempts: 5, windowMs: 60 * 60 * 1000, action: 'lead_contact' });
+// Authenticated staff action: limit per signed-in user (a whole sales team often shares one office IP).
+const leadContactLimiter = leadRateLimit({
+  maxAttempts: 30,
+  windowMs: 60 * 60 * 1000,
+  action: 'lead_contact',
+  keyGenerator: (req) => `rl:lead_contact:${req.user?.id ?? req.user?.userId ?? req.user?.sub ?? req.ip}`,
+});
 
 // ─── Global middleware ────────────────────────────────────────────────────────
 router.use(sanitizeInput);
