@@ -1,0 +1,156 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { buildProposalPdfBuffer } from '../src/utils/proposalPdf.js';
+
+/**
+ * Document quality gate: renders every document type across the pricing scenarios, extracts the PDF text
+ * and asserts what a client would notice if it were wrong (maths, labels, leftovers, pagination).
+ * Needs `pdftotext` (poppler); skipped where it is not installed.
+ */
+const hasPdftotext = spawnSync('pdftotext', ['-v']).error === undefined;
+const skip = hasPdftotext ? false : 'pdftotext (poppler) not installed';
+
+const TYPES = {
+  proposal: /PROPOSAL|Proposal/,
+  quotation: /QUOTATION/,
+  invoice: /INVOICE/,
+  contract: /SERVICE AGREEMENT/,
+};
+
+function extract(buf) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pdfq-'));
+  try {
+    const file = path.join(dir, 'd.pdf');
+    writeFileSync(file, buf);
+    const text = execFileSync('pdftotext', ['-enc', 'UTF-8', file, '-'], { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+    return { text, pages: text.split('\f').length - 1 };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const inr = (n) => Number(n).toLocaleString('en-IN');
+const usd = (n) => Number(n).toLocaleString('en-US');
+const sum = (items) => items.reduce((s, i) => s + (i.qty ?? 1) * i.amount, 0);
+
+const dev = [
+  { component: 'Website design', description: '5 responsive pages', qty: 1, amount: 30000 },
+  { component: 'Online booking', description: 'Appointment calendar and reminders', qty: 2, amount: 12500 },
+];
+const launch = [{ item: 'Deployment and handover', amount: 8000 }];
+
+const SCENARIOS = [
+  {
+    name: 'INR with GST and discount',
+    input: { currency: 'INR', development: { items: dev }, launch: { items: launch }, discount: 3000, gstRate: 18 },
+    expectTotal: () => { const t = sum(dev) + 8000 - 3000; return t + Math.round((t * 18) / 100); },
+    fmt: inr,
+    gst: true,
+  },
+  {
+    name: 'INR without GST',
+    input: { currency: 'INR', development: { items: dev }, launch: { items: launch } },
+    expectTotal: () => sum(dev) + 8000,
+    fmt: inr,
+    gst: false,
+  },
+  {
+    name: 'USD export',
+    input: { currency: 'USD', development: { items: [{ component: 'Web app', description: 'Dashboard', qty: 1, amount: 2400 }] }, launch: { total: 0 } },
+    expectTotal: () => 2400,
+    fmt: usd,
+    gst: false,
+    symbol: '$',
+  },
+  {
+    name: 'amount-only quote adds nothing',
+    input: { currency: 'INR', quotedAmount: 155000 },
+    expectTotal: () => 155000,
+    fmt: inr,
+    gst: false,
+  },
+];
+
+for (const [type, label] of Object.entries(TYPES)) {
+  for (const sc of SCENARIOS) {
+    test(`${type} / ${sc.name}`, { skip }, async () => {
+      const buf = await buildProposalPdfBuffer({
+        documentType: type,
+        clientName: 'Anita Sharma',
+        company: 'Sharma Dental Care',
+        email: 'anita@sharmadental.example',
+        projectName: 'Clinic Website and Booking',
+        projectType: 'website',
+        validUntil: '2099-01-31',
+        ...sc.input,
+      });
+      assert.equal(buf.subarray(0, 5).toString(), '%PDF-');
+      const { text, pages } = extract(buf);
+
+      assert.ok(pages >= 1 && pages <= 8, `unexpected page count ${pages}`);
+      assert.match(text, label, 'document title/label missing');
+      assert.ok(text.includes('Sharma Dental Care'), 'client company missing');
+      assert.ok(text.includes('Clinic Website and Booking') || text.includes('Clinic Website'), 'project name missing');
+      assert.ok(text.includes('EasyDev'), 'agency name missing');
+
+      // Nothing a client should never see.
+      assert.doesNotMatch(text, /\bundefined\b|\bNaN\b|\bnull\b|\[object|\{\{|\}\}|Infinity/, 'leftover placeholder text');
+
+      // The grand total, computed independently here, must be in the document.
+      const total = sc.fmt(sc.expectTotal());
+      assert.ok(text.includes(total), `grand total ${total} not found`);
+      if (sc.symbol) assert.ok(text.includes(sc.symbol), 'currency symbol missing');
+
+      // Tax wording must agree with the tax actually charged.
+      if (sc.gst) {
+        assert.doesNotMatch(text, /Not GST-registered|Not registered under GST|No GST charged/, 'says "no GST" while charging GST');
+        assert.match(text, /18%/, 'GST rate not shown');
+      }
+
+      // Page numbering is consistent: last page says "Page N of N".
+      const m = [...text.matchAll(/Page (\d+) of (\d+)/g)];
+      if (m.length) {
+        const last = m[m.length - 1];
+        assert.equal(last[1], last[2], 'final page number does not equal page count');
+        // The proposal's cover page is deliberately unnumbered, so its footer counts one page fewer than the file.
+        const expected = type === 'proposal' ? pages - 1 : pages;
+        assert.equal(Number(last[2]), expected, 'page count in footer disagrees with the file');
+      }
+
+      // Signature block on the documents a client signs or acts on.
+      if (type === 'contract' || type === 'quotation') assert.match(text, /Signature/i, 'signature block missing');
+
+      // No made-up bank details: payment details must come from configuration, never from the template.
+      if (type === 'invoice') assert.doesNotMatch(text, /(account|a\/c)\s*(no|number)\.?\s*[:#]?\s*\d{6,}/i, 'invented bank account number');
+    });
+  }
+}
+
+test('a 40-line invoice paginates and keeps its total on the last page', { skip }, async () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({ component: `Module ${i + 1}`, description: 'Scope item with a longer description to wrap the table row', qty: 1, amount: 1000 }));
+  const buf = await buildProposalPdfBuffer({ documentType: 'invoice', clientName: 'Bulk Client', projectName: 'Large project', currency: 'INR', development: { items }, launch: { total: 0 } });
+  const { text, pages } = extract(buf);
+  assert.ok(pages >= 2 && pages <= 6, `pages=${pages}`);
+  assert.ok(text.includes('Module 40'), 'last line item missing');
+  assert.ok(text.includes(inr(40000)), 'grand total missing');
+  assert.doesNotMatch(text, /\bundefined\b|\bNaN\b/);
+});
+
+test('Indic and very long client names render without placeholders or broken glyphs', { skip }, async () => {
+  const names = ['अनीता शर्मा', 'অনিতা শর্মা', 'અનિતા શર્મા', 'அனிதா சர்மா', 'A'.repeat(90)];
+  for (const clientName of names) {
+    const buf = await buildProposalPdfBuffer({ documentType: 'quotation', clientName, company: clientName, projectName: 'Test', currency: 'INR', quotedAmount: 50000 });
+    const { text, pages } = extract(buf);
+    assert.ok(pages >= 1 && pages <= 4);
+    assert.doesNotMatch(text, /\bundefined\b|\bNaN\b/);
+    assert.ok(text.includes(inr(50000)));
+    // Names must come out as text (not U+FFFD replacement characters / missing-glyph boxes).
+    assert.doesNotMatch(text, /\uFFFD/, `replacement characters for ${clientName.slice(0, 6)}`);
+    // Extraction returns shaped glyphs in visual order, so compare the script, not the exact string.
+    if (!/^A+$/.test(clientName)) assert.match(text, /[\u0900-\u0DFF]{3,}/, `no ${clientName.slice(0, 4)} glyphs in the document`);
+  }
+});
