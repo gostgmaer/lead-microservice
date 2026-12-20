@@ -245,3 +245,18 @@ test('superseded or already-actioned proposal versions cannot be accepted or dec
     Lead.findOne = original;
   }
 });
+
+test('proposal send/revise validators reject a validUntil in the past', async () => {
+  const { validateSendProposal, validateReviseProposal } = await import('../src/validation/leadValidation.js');
+  const { validationResult } = await import('express-validator');
+  const run = async (chain, validUntil) => {
+    const req = { body: { proposalUrl: 'https://example.com/p.pdf', quotedAmount: 1000, revisionNote: 'x', validUntil }, headers: {}, query: {}, params: {} };
+    for (const mw of chain.slice(0, -1)) await mw.run(req);
+    return validationResult(req).array().map((e) => e.path);
+  };
+  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  for (const chain of [validateSendProposal, validateReviseProposal]) {
+    assert.ok((await run(chain, '2020-01-01')).includes('validUntil'));
+    assert.ok(!(await run(chain, tomorrow)).includes('validUntil'));
+  }
+});

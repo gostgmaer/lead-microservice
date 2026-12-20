@@ -76,11 +76,20 @@ export const validateContactLead = [
   handleValidationErrors,
 ];
 
+// A proposal that is already expired when it is sent can never be accepted.
+const notInPast = (value) => {
+  const d = value instanceof Date ? value : new Date(value);
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  if (d < startOfToday) throw new Error('validUntil must not be in the past');
+  return true;
+};
+
 export const validateSendProposal = [
   body('proposalUrl').trim().notEmpty().isURL().withMessage('Valid proposal URL is required'),
   body('quotedAmount').optional().isFloat({ min: 0 }).withMessage('quotedAmount must be a positive number'),
   body('quotedCurrency').optional().isLength({ min: 3, max: 3 }).isAlpha().withMessage('quotedCurrency must be a 3-letter currency code'),
-  body('validUntil').optional().isISO8601().toDate().withMessage('validUntil must be a valid date'),
+  body('validUntil').optional().isISO8601().toDate().withMessage('validUntil must be a valid date').bail().custom(notInPast),
   body('documentType').optional().isIn(['proposal', 'quotation', 'invoice', 'contract']).withMessage('Invalid documentType'),
   body('message').optional().trim().isLength({ max: 2000 }),
   body('attachmentName').optional().trim().isLength({ max: 200 }),
@@ -93,7 +102,7 @@ export const validateReviseProposal = [
   body('revisionNote').trim().notEmpty().isLength({ max: 1000 }).withMessage('Revision note is required (max 1000 chars)'),
   body('quotedAmount').optional().isFloat({ min: 0 }),
   body('quotedCurrency').optional().isLength({ min: 3, max: 3 }).isAlpha(),
-  body('validUntil').optional().isISO8601().toDate(),
+  body('validUntil').optional().isISO8601().toDate().bail().custom(notInPast),
   body('documentType').optional().isIn(['proposal', 'quotation', 'invoice', 'contract']).withMessage('Invalid documentType'),
   body('message').optional().trim().isLength({ max: 2000 }),
   body('attachmentName').optional().trim().isLength({ max: 200 }),
