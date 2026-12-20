@@ -404,17 +404,20 @@ function normalizeProposalData(rawInput = {}) {
 			  }))
 			: null;
 	const explicitDevTotal = mergedDev.total ?? raw.developmentTotal ?? raw.quotedAmount ?? null;
+	// A quote that carries only a total must price exactly that total: no invented
+	// components, and no default launch fee added on top (see launch fallback below).
+	let amountOnly = false;
 	if (!devItems) {
 		if (explicitDevTotal != null && num(explicitDevTotal) > 0) {
-			const target = num(explicitDevTotal);
-			const baseSum = DEFAULT_DEV_ITEMS.reduce((s, i) => s + i.amount, 0);
-			let running = 0;
-			devItems = DEFAULT_DEV_ITEMS.map((i, idx) => {
-				const isLast = idx === DEFAULT_DEV_ITEMS.length - 1;
-				const amt = isLast ? target - running : Math.round((i.amount / baseSum) * target);
-				running += amt;
-				return { ...i, qty: 1, amount: amt };
-			});
+			amountOnly = true;
+			devItems = [
+				{
+					component: "Project Development",
+					description: "Design, build and delivery as per the agreed scope",
+					qty: 1,
+					amount: num(explicitDevTotal),
+				},
+			];
 		} else {
 			devItems = DEFAULT_DEV_ITEMS.map((i) => ({ ...i, qty: 1 }));
 		}
@@ -436,7 +439,7 @@ function normalizeProposalData(rawInput = {}) {
 		}));
 	} else if ((mergedLaunch.total ?? raw.launchTotal) != null && num(mergedLaunch.total ?? raw.launchTotal) > 0) {
 		launchItems = [{ item: "Launch, Provisioning & SSL Cutover", amount: num(mergedLaunch.total ?? raw.launchTotal) }];
-	} else if (mergedLaunch.total === 0 || raw.launchTotal === 0) {
+	} else if (mergedLaunch.total === 0 || raw.launchTotal === 0 || amountOnly) {
 		launchItems = [];
 	} else if (currency === "INR") {
 		launchItems = DEFAULT_LAUNCH_ITEMS.map((i) => ({ ...i }));
