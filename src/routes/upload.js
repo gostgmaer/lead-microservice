@@ -1,6 +1,7 @@
 import express from "express";
 import path from "path";
 import { authenticate } from "../middleware/auth.js";
+import { requireStaffWrite } from "../middleware/requireStaffWrite.js";
 import { BadRequestError } from "../utils/errors.js";
 import { uploadFile } from "../utils/storage.js";
 import { buildProposalPdfBuffer } from "../utils/proposalPdf.js";
@@ -28,7 +29,7 @@ function assertHasDevelopmentAmount(body = {}) {
 	}
 }
 
-router.post("/proposal", authenticate, async (req, res, next) => {
+router.post("/proposal", authenticate, requireStaffWrite, async (req, res, next) => {
 	try {
 		const { fileName, mimeType = "text/html", contentBase64 } = req.body;
 
@@ -87,7 +88,7 @@ router.post("/proposal", authenticate, async (req, res, next) => {
 // POST /upload/proposal-pdf
 // Server-side renders a branded PDF from structured proposal data (pure-JS,
 // no Chromium) and stores it via the file service, returning the public URL.
-router.post("/proposal-pdf", authenticate, async (req, res, next) => {
+router.post("/proposal-pdf", authenticate, requireStaffWrite, async (req, res, next) => {
 	try {
 		const { fileName } = req.body || {};
 		assertHasDevelopmentAmount(req.body);
@@ -116,7 +117,7 @@ router.post("/proposal-pdf", authenticate, async (req, res, next) => {
 // POST /upload/proposal-pdf/preview
 // Renders the SAME PDF as /proposal-pdf but streams it back inline without
 // storing it — used by the dashboard "Preview" button for a true WYSIWYG view.
-router.post("/proposal-pdf/preview", authenticate, async (req, res, next) => {
+router.post("/proposal-pdf/preview", authenticate, requireStaffWrite, async (req, res, next) => {
 	try {
 		assertHasDevelopmentAmount(req.body);
 
