@@ -10,6 +10,7 @@
  * Supports optional Unicode TTF fonts (DejaVuSans) for native ₹ glyph rendering
  * and attaches an ESIGN Verification Certificate when `signatureCertificate` is provided.
  */
+import { termsGroups, workPhases, clientResponsibilities, notIncluded, assumptions, nextSteps, quotationKeyTerms, quotationHowToAccept, invoiceTerms, TERMS } from "./documentCopy.js";
 import fs from "fs";
 import PDFDocument from "pdfkit";
 import { installScriptFallback } from "./pdfScriptFonts.js";
@@ -277,11 +278,22 @@ function num(v, fallback = 0) {
 function roundUpTo(value, step) {
 	return Math.ceil(num(value) / step) * step;
 }
+// Dates are shown in the business's own timezone, not the server's. The container runs in UTC, so formatting in
+// server time printed the previous day for anything generated between midnight and 05:30 in India.
+const DOC_TIMEZONE = process.env.AGENCY_TIMEZONE || "Asia/Kolkata";
 function formatDate(iso) {
 	if (!iso) return "—";
 	const d = new Date(iso);
 	if (Number.isNaN(d.getTime())) return String(iso);
-	return d.toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" });
+	return d.toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: DOC_TIMEZONE });
+}
+/** Calendar day of a date in the document timezone, as a UTC midnight timestamp (for whole-day arithmetic). */
+function calendarDay(date) {
+	const [y, m, day] = new Intl.DateTimeFormat("en-CA", { timeZone: DOC_TIMEZONE, year: "numeric", month: "2-digit", day: "2-digit" })
+		.format(date)
+		.split("-")
+		.map(Number);
+	return Date.UTC(y, m - 1, day);
 }
 function formatNumberForCurrency(n, currency) {
 	const locale = currency === "INR" ? "en-IN" : "en-US";
@@ -515,14 +527,18 @@ function normalizeProposalData(rawInput = {}) {
 	const issueDate = raw.date || raw.issueDate || new Date().toISOString();
 	const rawValidity = raw.validityDays ?? raw.validDays;
 	let validityDays = rawValidity != null ? num(rawValidity, 14) : 14;
+	// A stated valid-until date is used exactly as given. Deriving it as "issue date + N days" drifted by a day
+	// depending on the time of day the document was generated (a quote valid until Jan 31 printed as Feb 1).
+	let validUntilDate = null;
 	if (raw.validUntil && rawValidity == null) {
-		const until = new Date(raw.validUntil).getTime();
-		const from = new Date(issueDate).getTime();
-		if (Number.isFinite(until) && Number.isFinite(from) && until > from) {
-			validityDays = Math.max(1, Math.ceil((until - from) / 86400000));
+		const until = new Date(raw.validUntil);
+		const from = new Date(issueDate);
+		if (Number.isFinite(until.getTime()) && Number.isFinite(from.getTime()) && until > from) {
+			validityDays = Math.max(1, Math.round((calendarDay(until) - calendarDay(from)) / 86400000));
+			validUntilDate = until.toISOString();
 		}
 	}
-	const dueDate = raw.dueDate || new Date(new Date(issueDate).getTime() + num(raw.dueDays, validityDays) * 86400000).toISOString();
+	const dueDate = raw.dueDate || validUntilDate || new Date(new Date(issueDate).getTime() + num(raw.dueDays, validityDays) * 86400000).toISOString();
 	const documentNumber =
 		raw.documentNumber ||
 		raw.proposalNumber ||
@@ -844,13 +860,13 @@ function drawAgencySeal(doc, cx, cy, d, ctx, opts = {}) {
 	});
 
 	// Clean unobstructed upper & lower seal legends inside r - 6 zone
-	doc.fillColor(ringColor).font(FONT_BOLD).fontSize(4.6).text("OFFICIAL SEAL", cx - r + 4, cy - 17, {
+	doc.fillColor(ringColor).font(FONT_BOLD).fontSize(4.6).text("AUTHORISED", cx - r + 4, cy - 17, {
 		width: (r - 4) * 2,
 		align: "center",
 		lineBreak: false,
 	});
 	const loc = String(d.agency.city || "INDIA").toUpperCase();
-	doc.font(FONT_BOLD).fontSize(4.4).text(`VERIFIED · ${loc}`, cx - r + 4, cy + 12, {
+	doc.font(FONT_BOLD).fontSize(4.4).text(`ISSUED · ${loc}`, cx - r + 4, cy + 12, {
 		width: (r - 4) * 2,
 		align: "center",
 		lineBreak: false,
@@ -979,50 +995,16 @@ function renderSignatureCertificate(doc, r, d, ctx) {
 }
 
 // Shared contract-terms section
-function renderContractTerms(doc, r, d, ctx, sectionNo, titleText = "Commercial & Legal Terms") {
-	const m = d.money;
-	const ms = d.milestones;
-	const groups = [
-		[
-			"Payment Schedule & Scope Control",
-			[
-				`${ms.advPct}% Advance (${m(ms.advanceAmount)}) on acceptance to begin kickoff; ${ms.desPct}% Midpoint (${m(ms.designAmount)}) on prototype/staging review; ${ms.launchPct}% Final (${m(ms.launchAmount)}) prior to launch & IP release.`,
-				...(d.launchTotal > 0 ? [`Includes one-time launch setup (${m(d.launchTotal)}) in project total above.`] : []),
-				...(d.monthlyTotal > 0 ? [`Optional Care & hosting (${m(d.monthlyTotal)}/mo) billed monthly in advance post-launch.`] : []),
-				"Timelines assume timely client inputs and approvals; out-of-scope additions require an approved written Change Request.",
-			],
-		],
-		[
-			"Taxation & TDS",
-			[
-				d.gstRate > 0
-					? `GST @ ${d.gstRate}% (${m(d.gstAmount)} on taxable value ${m(d.taxable)}) itemized on tax invoice. Applicable TDS supported via Form 16A.`
-					: "No GST charged (not GST-registered or zero-rated export). Where Indian business clients deduct TDS, please provide Form 16A.",
-			],
-		],
-		[
-			"Intellectual Property & Portfolio Consent",
-			[
-				"Custom deliverable IP transfers only upon receipt of full final payment via signed written assignment; EasyDev retains pre-existing tools and open-source licences.",
-				"EasyDev will NOT publish the Client's name, logo, screenshots, or project details without separate explicit written permission.",
-			],
-		],
-		[
-			"Cancellation, Third-Party & Confidentiality",
-			[
-				"Deposits before work begins are refundable in full; once milestone work starts, earned progress and third-party fees remain payable (unearned balance refunded).",
-				"Third-party hosting, domains, gateways, and APIs run on client-owned accounts wherever possible; EasyDev is not liable for third-party outages.",
-				"Never share passwords by email/chat; least-privilege temp access is removed at handover. EasyDev holds no SOC 2 or ISO 27001 certification.",
-				`Aggregate liability shall not exceed total fees paid under this engagement. Governed by Indian law; courts in ${d.agency.city}, ${d.agency.country}.`,
-			],
-		],
-	];
+function renderContractTerms(doc, r, d, ctx, sectionNo, titleText = "Terms of the Agreement") {
+	const groups = termsGroups(d);
+	const prefix = sectionNo ?? parseInt(titleText, 10);
 	const totalTermsH = groups.reduce((sum, [, items]) => sum + 28 + r.measureBullets(items), 0);
 	r.sectionTitle(sectionNo, titleText, {
 		minBody: totalTermsH <= r.printableH - 60 ? totalTermsH : 28 + r.measureBullets(groups[0][1]),
 	});
-	groups.forEach(([heading, items]) => {
-		r.subhead(heading, { minBody: r.measureBullets(items) });
+	groups.forEach(([heading, items], i) => {
+		const label = Number.isFinite(prefix) ? `${prefix}.${i + 1}  ${heading}` : heading;
+		r.subhead(label, { minBody: r.measureBullets(items) });
 		r.bullets(items);
 	});
 }
@@ -1167,14 +1149,14 @@ function renderProposal(doc, r, d, ctx) {
 	const maxSnapY = doc.page.height - 134 - 118;
 	const snapY = Math.min(Math.max(doc.y + 10, 486), maxSnapY);
 	doc.roundedRect(left, snapY, cw, 118, 10).fillAndStroke(SOFT, "#c7d2fe");
-	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(9).text("EXECUTIVE INVESTMENT SNAPSHOT", left + 18, snapY + 14);
+	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(9).text("INVESTMENT AT A GLANCE", left + 18, snapY + 14);
 	const halfW = (cw - 36) / 2;
 	doc.fillColor(MUTED).font(FONT).fontSize(8.5).text("ONE-TIME PROJECT INVESTMENT", left + 18, snapY + 38, { width: halfW });
 	doc.fillColor(INK).font(FONT_BOLD).fontSize(17).text(m(d.grandTotal), left + 18, snapY + 50, { width: halfW });
 	const taxNote = d.gstRate > 0 ? `Incl. ${d.gstRate}% GST (${m(d.gstAmount)})` : d.discount > 0 ? `After ${m(d.discount)} discount` : "Development & Launch Setup";
 	doc.fillColor(MUTED).font(FONT).fontSize(8).text(taxNote, left + 18, snapY + 73, { width: halfW });
 
-	doc.fillColor(MUTED).font(FONT).fontSize(8.5).text(`OPTIONAL ${d.termYears}-YEAR SUPPORT TCO`, left + 18 + halfW, snapY + 38, { width: halfW, align: "right" });
+	doc.fillColor(MUTED).font(FONT).fontSize(8.5).text(`${d.termYears}-YEAR TOTAL WITH OPTIONAL CARE`, left + 18 + halfW, snapY + 38, { width: halfW, align: "right" });
 	doc.fillColor(ACCENT).font(FONT_BOLD).fontSize(15).text(m(d.proposalSubtotal), left + 18 + halfW, snapY + 50, { width: halfW, align: "right" });
 	doc.fillColor(MUTED).font(FONT).fontSize(8).text(`${m(d.monthlyTotal)}/mo Optional Care & Hosting  ·  ${d.timeline}`, left + 18 + halfW, snapY + 73, { width: halfW, align: "right" });
 
@@ -1188,28 +1170,30 @@ function renderProposal(doc, r, d, ctx) {
 
 	// Bottom cover confidentiality + official agency seal
 	drawAgencySeal(doc, left + cw - 38, doc.page.height - 96, d, ctx, { radius: 33 });
-	doc.font(FONT).fontSize(8.5).fillColor(FAINT).text("Confidential — Prepared Exclusively for Client Review", left, doc.page.height - 100);
+	doc.font(FONT).fontSize(8.5).fillColor(FAINT).text(`Confidential: prepared for ${d.company}`, left, doc.page.height - 100);
 	doc.text(`© ${new Date(d.issueDate).getFullYear()} ${d.agency.name}. All Rights Reserved.`, left, doc.page.height - 86);
-	doc.fillColor(MUTED).font(FONT_BOLD).fontSize(8).text(`Authorized Electronic Issue · Ref ${d.documentNumber}`, left, doc.page.height - 70);
+	doc.fillColor(MUTED).font(FONT_BOLD).fontSize(8).text(`Issued electronically by ${d.agency.name} · Ref ${d.documentNumber}`, left, doc.page.height - 70);
 
 	doc.addPage();
 	doc.y = doc.page.margins.top;
 
-	r.sectionTitle(1, "Executive Cover Letter");
+	r.sectionTitle(1, "A Note From Us");
 	r.kv("Date:", formatDate(d.issueDate));
-	r.kv("Proposal Ref:", d.documentNumber);
-	r.kv("Solution Category:", d.projectTypeLabel);
+	r.kv("Reference:", d.documentNumber);
+	r.kv("Project:", d.projectTypeLabel);
 	doc.moveDown(0.4);
 	r.para(`Dear ${d.clientName},`);
-	r.para(`Thank you for the opportunity to collaborate with ${d.company}. We are pleased to present this proposal for the ${d.profile.letterFocus}.`);
-	r.para(`This document defines the technical scope, deliverables, estimated delivery schedule (${d.timeline}), transparent development investment, and a ${d.termYears}-year operational support option designed for reliability and predictable total cost of ownership.`);
+	r.para(`Thank you for getting in touch about ${d.projectTitle}. We enjoyed learning about ${d.company}, and we are glad to set out how we would approach the work.`);
+	r.para(`In the pages that follow you will find what we will build, how the work will run, what it costs, what we need from you, and the terms we work under, all in plain language. The estimated time is ${d.timeline}.`);
+	r.para("We put everything in writing before any work begins, so you always know what has been agreed. If something here does not match what you had in mind, tell us and we will change it. We would rather get it right now than fix it later.");
+	r.para(`This proposal is valid until ${formatDate(d.dueDate)}. To go ahead, accept it online using the link we emailed you, or sign at the end. We will then contact you within one business day to arrange kickoff.`);
 	if (d.notes) r.para(d.notes);
 	doc.moveDown(0.2);
-	r.para("Sincerely,");
+	r.para("Warm regards,");
 	drawScriptSignature(doc, left, doc.y, ACCENT);
 	doc.y += 20;
 	doc.font(FONT_BOLD).fontSize(10.5).fillColor(INK).text(d.agency.founder, left, doc.y);
-	doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(`${d.agency.title}, ${d.agency.name}\n${d.agency.email}`, left, doc.y + 2);
+	doc.font(FONT).fontSize(9.5).fillColor(MUTED).text(`${d.agency.title}, ${d.agency.name}\n${d.agency.email}${d.agency.phone ? "  ·  " + d.agency.phone : ""}`, left, doc.y + 2);
 	doc.y += 14;
 
 	const sec2BodyH =
@@ -1217,24 +1201,32 @@ function renderProposal(doc, r, d, ctx) {
 		(d.projectSummary ? 26 + r.measurePara(d.projectSummary) : 0) +
 		26 +
 		r.measureBullets(d.overviewIncludes);
-	r.sectionTitle(2, "Project Scope & Deliverables", {
+	r.sectionTitle(2, "What We Will Build", {
 		minBody: sec2BodyH <= r.printableH - 60 ? sec2BodyH : 110,
 	});
-	r.kv("Project Category:", d.projectTypeLabel);
-	r.kv("Estimated Timeline:", d.timeline);
-	r.kv("Deliverable Scope:", d.pages);
+	r.kv("Type of project:", d.projectTypeLabel);
+	r.kv("Estimated timeline:", d.timeline);
+	r.kv("Scope in brief:", d.pages);
 	if (d.projectSummary) {
-		r.subhead("Requirements Brief", { minBody: r.measurePara(d.projectSummary) });
+		r.subhead("What you told us", { minBody: r.measurePara(d.projectSummary) });
 		r.para(d.projectSummary);
 	}
-	r.subhead("Key Included Deliverables", { minBody: r.measureBullets(d.overviewIncludes) });
+	r.subhead("What is included", { minBody: r.measureBullets(d.overviewIncludes) });
 	r.bullets(d.overviewIncludes);
+
+	const phases = workPhases(d);
+	const phaseLines = phases.map((p) => `${p.title}: ${p.body}`);
+	r.sectionTitle(3, "How the Work Will Run", { minBody: Math.min(r.measureBullets(phaseLines), r.printableH - 60) });
+	phases.forEach((p) => {
+		r.subhead(p.title, { minBody: r.measurePara(p.body) });
+		r.para(p.body);
+	});
 
 	const devCols = [{ label: "Component", w: cw * 0.3 }, { label: "Description", w: cw * 0.45 }, { label: "Amount", w: cw * 0.25, align: "right" }];
 	const devRows = d.devItems.map((i) => [i.component, i.description || "—", m(i.amount)]);
 	const devTotalRow = ["Total Development Cost", "", m(d.developmentTotal)];
 	const devTableH = r.measureTable(devCols, devRows, { totalRow: devTotalRow });
-	r.sectionTitle(3, "Development Investment", {
+	r.sectionTitle(4, "Development Investment", {
 		minBody: devTableH <= r.printableH - 60 ? devTableH : 84,
 	});
 	r.table(devCols, devRows, { totalRow: devTotalRow });
@@ -1244,57 +1236,74 @@ function renderProposal(doc, r, d, ctx) {
 	const launchTotalRow = ["Total Setup Cost", m(d.launchTotal)];
 	const launchHasTable = d.launchItems.length > 0 || d.launchTotal > 0;
 	const launchH = launchHasTable ? r.measureTable(launchCols, launchRows, { totalRow: launchTotalRow }) : 30;
-	r.sectionTitle(4, "Launch & Infrastructure Setup", {
+	r.sectionTitle(5, "Launch & Setup", {
 		minBody: launchH <= r.printableH - 60 ? launchH : 84,
 	});
 	if (launchHasTable) {
 		r.table(launchCols, launchRows, { totalRow: launchTotalRow });
 	} else {
-		r.para(`No separate setup charge included (${m(0)}).`);
+		r.para(`No separate setup charge is included (${m(0)}).`);
 	}
 
-	const sec5BodyH = 22 + r.measureBullets(d.hostingIncludes) + 22 + r.measureBullets(d.maintenanceIncludes) + 60;
-	r.sectionTitle(5, "Managed Hosting & Maintenance", {
-		minBody: sec5BodyH <= r.printableH - 60 ? sec5BodyH : 120,
+	const sec6BodyH = 22 + r.measureBullets(d.hostingIncludes) + 22 + r.measureBullets(d.maintenanceIncludes) + 60;
+	r.sectionTitle(6, "Optional Care: Hosting & Maintenance", {
+		minBody: sec6BodyH <= r.printableH - 60 ? sec6BodyH : 120,
 	});
-	r.kv("Hosting Plan:", `${m(d.hostingMonthly)} / month (${m(d.hostingYearly)} / year)`);
+	r.para("This part is optional. If you choose it, we keep your project hosted, secure and working after launch for a fixed monthly fee.");
+	r.kv("Hosting:", `${m(d.hostingMonthly)} / month (${m(d.hostingYearly)} / year)`);
 	r.bullets(d.hostingIncludes);
-	r.kv(`Annual Maintenance (${d.maintenanceRatePct}%):`, `${m(d.maintenanceAnnual)} / year (~${m(d.maintenanceRoundedMonthly)} / month billed)`);
+	r.kv(`Maintenance (${d.maintenanceRatePct}% a year):`, `${m(d.maintenanceAnnual)} / year (about ${m(d.maintenanceRoundedMonthly)} / month)`);
 	r.bullets(d.maintenanceIncludes);
-	r.totalBox("Combined Monthly Hosting & Maintenance", d.monthlyTotal);
+	r.totalBox("Combined monthly Care fee", d.monthlyTotal);
 
 	const summaryRows = [
-		["A. Development Investment (One-Time)", m(d.developmentTotal)],
-		["A. Launch & Infrastructure Setup (One-Time)", m(d.launchTotal)],
+		["Development", m(d.developmentTotal)],
+		["Launch & setup", m(d.launchTotal)],
 	];
-	if (d.discount > 0) summaryRows.push(["Less: Client Discount Applied", `- ${m(d.discount)}`]);
-	if (d.gstRate > 0) summaryRows.push([`Plus: Statutory GST (${d.gstRate}%)`, m(d.gstAmount)]);
-	summaryRows.push(["Total Initial Project Investment (One-Time)", m(d.grandTotal)]);
+	if (d.discount > 0) summaryRows.push(["Less: discount", `- ${m(d.discount)}`]);
+	if (d.gstRate > 0) summaryRows.push([`Plus: GST (${d.gstRate}%)`, m(d.gstAmount)]);
+	summaryRows.push(["One-time project total", m(d.grandTotal)]);
 	if (d.monthlyTotal > 0) {
-		summaryRows.push([`B. Optional Managed Support (${d.termMonths} mos × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)]);
+		summaryRows.push([`Optional Care (${d.termMonths} months × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)]);
 	}
-	const sumCols = [{ label: "Investment Component", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }];
-	const sumTotalRow = [`${d.termYears}-Year Total Cost of Ownership (TCO)`, m(d.proposalSubtotal)];
+	const sumCols = [{ label: "What", w: cw * 0.7 }, { label: "Amount", w: cw * 0.3, align: "right" }];
+	const sumTotalRow = [`${d.termYears}-year total, with optional Care`, m(d.proposalSubtotal)];
 	const sumTableH = r.measureTable(sumCols, summaryRows, { totalRow: sumTotalRow });
-	r.sectionTitle(6, `Commercial Pricing & ${d.termYears}-Year TCO`, {
+	r.sectionTitle(7, "Investment Summary", {
 		minBody: sumTableH <= r.printableH - 60 ? sumTableH : 96,
 	});
 	r.table(sumCols, summaryRows, { totalRow: sumTotalRow });
 
-	const slaBullets = [
-		"30-Day Defect Warranty: Free fixes for 30 days from signed handover against agreed acceptance criteria (excludes new features, third-party outages, or external edits).",
-		"Business-Hours Support: Optional Care provides business-hours email support (1-business-day first-response target; no unstaffed 24/7 or guaranteed fix-time SLA).",
-		"Security & Honesty: HTTPS in transit, encrypted enquiry data at rest, zero passwords in email/chat, and temp access removed at handover. No SOC 2 / ISO 27001 claimed.",
-	];
-	r.sectionTitle(7, "Post-Launch Warranty & Honest Safeguards", { minBody: r.measureBullets(slaBullets) });
-	r.bullets(slaBullets);
+	const needs = clientResponsibilities();
+	r.sectionTitle(8, "What We Need From You", { minBody: r.measureBullets(needs) });
+	r.bullets(needs);
 
-	renderContractTerms(doc, r, d, ctx, 8);
+	const notIn = notIncluded();
+	const assume = assumptions(d);
+	r.sectionTitle(9, "What Is Not Included, and Our Assumptions", { minBody: Math.min(r.measureBullets(notIn) + 24, r.printableH - 60) });
+	r.subhead("Not included unless the scope says so", { minBody: r.measureBullets(notIn) });
+	r.bullets(notIn);
+	r.subhead("Assumptions", { minBody: r.measureBullets(assume) });
+	r.bullets(assume);
+
+	const after = [
+		`Defect warranty: for ${TERMS.warrantyDays} days after you sign off the handover we fix defects in what we delivered, at no charge. New features, third-party outages and edits made by others are not covered.`,
+		"Support: the optional Care plan gives you business-hours email support with a target of replying within one business day. We do not offer 24/7 cover or a guaranteed fix time.",
+		"Security: encrypted connections (HTTPS), enquiry data encrypted at rest, no passwords shared by email or chat, and temporary access removed at handover. EasyDev does not hold SOC 2 or ISO 27001 certification, and we will not claim it.",
+	];
+	r.sectionTitle(10, "After Launch: Warranty and Support", { minBody: r.measureBullets(after) });
+	r.bullets(after);
+
+	renderContractTerms(doc, r, d, ctx, 11, "Terms of the Agreement");
+
+	const steps = nextSteps(d);
+	r.sectionTitle(12, "Next Steps", { minBody: r.measureBullets(steps) });
+	r.bullets(steps);
 
 	signatureLines(doc, r, d, ctx, {
-		sectionNo: 9,
-		sectionTitle: "Client Authorization & Sign-Off",
-		intro: "By signing below (physically or electronically via EasyDev's secure proposal portal), the Client confirms acceptance of the scope, pricing, and commercial terms outlined above.",
+		sectionNo: 13,
+		sectionTitle: "Acceptance",
+		intro: "By signing below, on paper or electronically through our secure proposal page, the Client confirms it has read this proposal and accepts the scope, prices and terms in it.",
 	});
 }
 
@@ -1363,7 +1372,7 @@ function renderQuotation(doc, r, d, ctx) {
 			d.agency.address,
 			d.agency.email,
 			d.agency.phone,
-			d.agency.gstin ? `GSTIN: ${d.agency.gstin}` : d.gstRate > 0 ? `GST @ ${d.gstRate}% applies` : "GST Status: Not GST-registered (unless noted)",
+			d.agency.gstin ? `GSTIN: ${d.agency.gstin}` : d.gstRate > 0 ? `GST @ ${d.gstRate}% applies` : "Not registered for GST",
 			`SAC: ${d.agency.sacCode}`,
 		],
 		"Quote For",
@@ -1380,23 +1389,24 @@ function renderQuotation(doc, r, d, ctx) {
 	r.kv("Valid Until:", `${formatDate(d.dueDate)} (${d.validityDays} days)`);
 	lineItemsTable(doc, r, d, ctx, "Quotation Line Items");
 	billingSummary(doc, r, d, ctx, { totalLabel: "Grand Total" });
-	const qTerms = [
-		`Payment Milestones: ${ms.advPct}% advance (${m(ms.advanceAmount)}) · ${ms.desPct}% midpoint (${m(ms.designAmount)}) · ${ms.launchPct}% launch (${m(ms.launchAmount)}).`,
-		d.gstRate > 0 ? `GST @ ${d.gstRate}% (${m(d.gstAmount)}) included above. Applicable TDS supported via Form 16A.` : "No GST charged (not GST-registered / zero-rated export). Applicable TDS supported via Form 16A.",
-		`Valid for ${d.validityDays} calendar days from ${formatDate(d.issueDate)}. Out-of-scope additions require an approved written Change Request.`,
-		"Custom IP transfers on full final payment; EasyDev retains pre-existing tools & open-source licences. 30-day post-launch defect warranty applies.",
-	];
+	const qTerms = quotationKeyTerms(d);
 	const qTermsH = r.measureBullets(qTerms) + (d.notes ? 26 + r.measurePara(d.notes) : 0);
-	r.sectionTitle(null, "Commercial Terms & Milestones", {
+	r.sectionTitle(null, "Key Terms", {
 		minBody: qTermsH <= r.printableH - 60 ? qTermsH : r.measureBullets(qTerms),
 	});
 	r.bullets(qTerms);
 	if (d.notes) {
-		r.subhead("Special Notes", { minBody: r.measurePara(d.notes) });
+		r.subhead("A note from us", { minBody: r.measurePara(d.notes) });
 		r.para(d.notes);
 	}
+	const qNot = notIncluded();
+	r.sectionTitle(null, "Not Included", { minBody: r.measureBullets(qNot) });
+	r.bullets(qNot);
+	const qAccept = quotationHowToAccept(d);
+	r.sectionTitle(null, "How to Accept", { minBody: r.measureBullets(qAccept) });
+	r.bullets(qAccept);
 	doc.moveDown(0.2);
-	signatureLines(doc, r, d, ctx, { heading: "Execution & Authorization" });
+	signatureLines(doc, r, d, ctx, { heading: "Acceptance" });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1450,19 +1460,19 @@ function renderInvoice(doc, r, d, ctx) {
 	lineItemsTable(doc, r, d, ctx, "Billed Services");
 	billingSummary(doc, r, d, ctx, { totalLabel: "Total Amount Due", color: GREEN });
 	const invBullets = [
-		`Please complete payment of ${m(d.grandTotal)} by ${formatDate(d.dueDate)}.`,
+		`Please pay ${m(d.grandTotal)} by ${formatDate(d.dueDate)}, quoting reference ${d.documentNumber} so we can match your payment.`,
 		d.gstRate > 0
-			? `Tax Notice: Taxable value ${m(d.taxable)} + ${d.gstRate}% GST (${m(d.gstAmount)}). TDS, if deducted, must be supported by Form 16A.`
+			? `Tax notice: taxable value ${m(d.taxable)} plus ${d.gstRate}% GST (${m(d.gstAmount)}). If you deduct TDS, please send the Form 16A.`
 			: d.agency.gstin
-				? "Tax Notice: Zero-rated export under LUT / exempt supply — no GST charged. Retain e-FIRA / bank advice."
-				: "Tax Notice: Not registered under GST — no GST charged. If Indian business TDS applies, please issue Form 16A.",
-		"Never send passwords via email/chat; custom IP transfers upon receipt of full final payment per signed terms.",
+				? "Tax notice: zero-rated export under LUT or exempt supply, so no GST is charged. Please keep the e-FIRA or bank advice."
+				: "Tax notice: EasyDev is not registered for GST, so no GST is charged. If you deduct TDS, please send the Form 16A.",
+		...invoiceTerms(d).filter((t) => /late|Questions/.test(t)),
 	];
 	const bankPara = d.agency.bank || d.agency.upiId
 		? [d.agency.bank, d.agency.upiId ? `UPI ID: ${d.agency.upiId}` : ""].filter(Boolean).join("\n")
 		: `Remit via Bank Transfer / UPI using Invoice Reference "${d.documentNumber}" (details available via ${d.agency.email}).`;
 	const payInstH = r.measurePara(bankPara) + r.measureBullets(invBullets) + (d.notes ? 26 + r.measurePara(d.notes) : 0);
-	r.sectionTitle(null, "Payment Instructions & Tax Notes", {
+	r.sectionTitle(null, "How to Pay", {
 		minBody: payInstH <= r.printableH - 60 ? payInstH : r.measurePara(bankPara) + 64,
 	});
 	if (d.agency.bank || d.agency.upiId) {
@@ -1484,7 +1494,7 @@ function renderInvoice(doc, r, d, ctx) {
 	const ay = doc.y + 4;
 	doc.roundedRect(left, ay, cw, authH, 8).fillAndStroke("#ffffff", LINE);
 	drawAgencySeal(doc, left + cw - 48, ay + authH / 2, d, ctx, { radius: 32, color: GREEN, fill: GREEN_SOFT });
-	doc.fillColor(GREEN).font(FONT_BOLD).fontSize(8.5).text("AUTHORIZED ELECTRONIC BILLING VERIFICATION", left + 14, ay + 12, { width: cw - 110 });
+	doc.fillColor(GREEN).font(FONT_BOLD).fontSize(8.5).text("ISSUED ELECTRONICALLY", left + 14, ay + 12, { width: cw - 110 });
 	drawScriptSignature(doc, left + 14, ay + 28, ACCENT);
 	doc.fillColor(INK).font(FONT_BOLD).fontSize(9).text(`${d.agency.founder} · ${d.agency.title}, ${d.agency.name}`, left + 14, ay + 52, { width: cw - 110 });
 	doc.fillColor(MUTED).font(FONT).fontSize(8).text(
@@ -1503,61 +1513,61 @@ function renderInvoice(doc, r, d, ctx) {
 function renderContract(doc, r, d, ctx) {
 	const m = d.money;
 	headerBand(doc, ctx, d, "SERVICE AGREEMENT", `${d.documentNumber}\nEffective: ${formatDate(d.issueDate)}`, {
-		text: "MSA DRAFT",
+		text: d.signatureCertificate ? "SIGNED" : "FOR SIGNATURE",
 		bg: "#ffffff",
 		fg: ACCENT,
 	});
-	r.para(`This Master Service Agreement ("Agreement") is entered into as of ${formatDate(d.issueDate)} by and between:`);
+	r.para(`This Service Agreement is made on ${formatDate(d.issueDate)} between ${d.agency.name} ("EasyDev") and ${d.company} ("the Client").`);
 	r.parties(
-		"Service Provider",
+		"EasyDev",
 		[d.agency.name, `${d.agency.title}: ${d.agency.founder}`, d.agency.address, d.agency.email],
 		"Client",
 		[d.company, d.clientName, d.clientEmail, d.clientPhone, d.clientAddress],
 	);
-	const scopeIntro = `Service Provider agrees to engineer and deliver "${d.projectTitle}" under Reference ${d.documentNumber} in accordance with the following deliverables:`;
+	const scopeIntro = `EasyDev will design and deliver "${d.projectTitle}" (reference ${d.documentNumber}). The deliverables are:`;
 	const sec1BodyH =
 		36 +
 		r.measurePara(scopeIntro) +
 		(d.projectSummary ? r.measurePara(d.projectSummary) : 0) +
 		r.measureBullets(d.overviewIncludes);
-	r.sectionTitle(null, "1. Engagement & Scope", {
+	r.sectionTitle(null, "1. The Project", {
 		minBody: sec1BodyH <= r.printableH - 60 ? sec1BodyH : 110,
 	});
 	r.kv("Solution Category:", d.projectTypeLabel);
 	r.kv("Delivery Schedule:", d.timeline);
-	r.para(scopeIntro);
 	if (d.projectSummary) r.para(d.projectSummary);
+	r.para(scopeIntro);
 	r.bullets(d.overviewIncludes);
 
 	const contractRows = [
-		["A. Development Investment (One-Time)", m(d.developmentTotal)],
-		["A. Launch & Infrastructure Setup (One-Time)", m(d.launchTotal)],
+		["Development (one-time)", m(d.developmentTotal)],
+		["Launch & setup (one-time)", m(d.launchTotal)],
 	];
-	if (d.discount > 0) contractRows.push(["Less: Approved Discount", `- ${m(d.discount)}`]);
-	if (d.gstRate > 0) contractRows.push([`Plus: Statutory GST (${d.gstRate}%)`, m(d.gstAmount)]);
-	contractRows.push(["Total Initial Contract Value (One-Time)", m(d.grandTotal)]);
+	if (d.discount > 0) contractRows.push(["Less: discount", `- ${m(d.discount)}`]);
+	if (d.gstRate > 0) contractRows.push([`Plus: GST (${d.gstRate}%)`, m(d.gstAmount)]);
+	contractRows.push(["One-time contract total", m(d.grandTotal)]);
 	if (d.monthlyTotal > 0) {
-		contractRows.push([`B. Optional Managed Hosting & Maintenance (${d.termMonths} mos × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)]);
+		contractRows.push([`Optional Care: hosting & maintenance (${d.termMonths} months × ${m(d.monthlyTotal)})`, m(d.monthlyPlanTotal)]);
 	}
 	const contractCols = [{ label: "Item", w: d.agency ? ctx.cw * 0.7 : 340 }, { label: "Amount", w: ctx.cw * 0.3, align: "right" }];
-	const contractTotalRow = [`${d.termYears}-Year Total Commitment (${d.gstRate > 0 ? "Incl. Initial Tax" : "Excl. Applicable Taxes"})`, m(d.proposalSubtotal)];
+	const contractTotalRow = [`${d.termYears}-year total, with optional Care`, m(d.proposalSubtotal)];
 	const contractTableH = r.measureTable(contractCols, contractRows, { totalRow: contractTotalRow });
-	r.sectionTitle(null, "2. Commercial Summary", {
+	r.sectionTitle(null, "2. Price", {
 		minBody: contractTableH <= r.printableH - 60 ? contractTableH : 96,
 	});
 	r.table(contractCols, contractRows, { totalRow: contractTotalRow });
 
-	renderContractTerms(doc, r, d, ctx, null, "3. Commercial & Legal Terms");
+	renderContractTerms(doc, r, d, ctx, null, "3. Terms of the Agreement");
 
 	if (d.notes) {
-		r.sectionTitle(null, "4. Additional Notes & Special Terms", { minBody: Math.min(r.measurePara(d.notes), r.printableH - 60) });
+		r.sectionTitle(null, "4. Additional Notes", { minBody: Math.min(r.measurePara(d.notes), r.printableH - 60) });
 		r.para(d.notes);
 	}
 
 	signatureLines(doc, r, d, ctx, {
 		sectionNo: null,
-		sectionTitle: d.notes ? "5. Execution & Signatures" : "4. Execution & Signatures",
-		intro: "Plain-language agreement aligned with https://www.easydev.in/terms (counsel should review e-stamp/eSign and jurisdiction before formal execution). IN WITNESS WHEREOF, the parties execute this Agreement as of the Effective Date above.",
+		sectionTitle: d.notes ? "5. Signatures" : "4. Signatures",
+		intro: `By signing, both sides agree to this Service Agreement and to the Terms & Conditions at ${d.agency.website}/terms, with effect from ${formatDate(d.issueDate)}. Either side may ask a lawyer to read it before signing.`,
 	});
 }
 

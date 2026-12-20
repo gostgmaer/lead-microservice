@@ -21,6 +21,25 @@ const TYPES = {
   contract: /SERVICE AGREEMENT/,
 };
 
+// Sections and clauses a client expects to find. If a refactor drops one, this fails.
+const CLAUSES = [
+  /About this agreement/, /What we will deliver/, /Fees, payment and tax/, /Timeline and what we need from you/,
+  /Review, acceptance and revisions/, /Changes to the scope/, /Warranty and support/, /Ownership and intellectual property/,
+  /Third-party services/, /Confidentiality/, /Data protection and security/, /Using your name publicly/, /Ending the engagement/,
+  /Limits on liability/, /Responsibility for content/, /Events outside our control/, /Notices/, /Disagreements and governing law/, /General/,
+  /Digital Personal Data Protection Act/, /Information Technology Act, 2000/, /Mediation Act/, /courts at Mumbai/,
+];
+const REQUIRED = {
+  proposal: [
+    /A Note From Us/, /What We Will Build/, /How the Work Will Run/, /Development Investment/, /Launch & Setup/,
+    /Optional Care/, /Investment Summary/, /What We Need From You/, /What Is Not Included/, /After Launch/, /Terms of the Agreement/,
+    /Next Steps/, /Acceptance/, /valid until/, ...CLAUSES,
+  ],
+  contract: [/SERVICE AGREEMENT/, /1\. The Project/, /2\. Price/, /3\. Terms of the Agreement/, /Signatures/, ...CLAUSES],
+  quotation: [/Key Terms/, /Not Included/, /How to Accept/, /Valid Until/, /Acceptance/],
+  invoice: [/How to Pay/, /Payment Due Date|Due:/i, /Billed To/i],
+};
+
 function extract(buf) {
   const dir = mkdtempSync(path.join(tmpdir(), 'pdfq-'));
   try {
@@ -91,7 +110,7 @@ for (const [type, label] of Object.entries(TYPES)) {
       assert.equal(buf.subarray(0, 5).toString(), '%PDF-');
       const { text, pages } = extract(buf);
 
-      assert.ok(pages >= 1 && pages <= 8, `unexpected page count ${pages}`);
+      assert.ok(pages >= 1 && pages <= { proposal: 12, contract: 7, quotation: 5, invoice: 4 }[type], `unexpected page count ${pages}`);
       assert.match(text, label, 'document title/label missing');
       assert.ok(text.includes('Sharma Dental Care'), 'client company missing');
       assert.ok(text.includes('Clinic Website and Booking') || text.includes('Clinic Website'), 'project name missing');
@@ -110,6 +129,12 @@ for (const [type, label] of Object.entries(TYPES)) {
         assert.doesNotMatch(text, /Not GST-registered|Not registered under GST|No GST charged/, 'says "no GST" while charging GST');
         assert.match(text, /18%/, 'GST rate not shown');
       }
+
+      // Plain language, nothing that sounds invented or like jargon.
+      assert.doesNotMatch(text, /\bTCO\b|Statutory GST|VERIFIED|Master Service Agreement|MSA DRAFT|IN WITNESS WHEREOF|Honest Safeguards/, 'jargon or unverifiable wording');
+
+      // Required content per document type.
+      for (const rx of REQUIRED[type]) assert.match(text, rx, `missing required content: ${rx}`);
 
       // Page numbering is consistent: last page says "Page N of N".
       const m = [...text.matchAll(/Page (\d+) of (\d+)/g)];
@@ -153,4 +178,27 @@ test('Indic and very long client names render without placeholders or broken gly
     // Extraction returns shaped glyphs in visual order, so compare the script, not the exact string.
     if (!/^A+$/.test(clientName)) assert.match(text, /[\u0900-\u0DFF]{3,}/, `no ${clientName.slice(0, 4)} glyphs in the document`);
   }
+});
+
+test('a stated valid-until date prints exactly as given, whatever time of day the document is made', { skip }, async () => {
+  for (const issue of ['2026-12-21T00:30:00.000Z', '2026-12-21T12:00:00.000Z', '2026-12-21T23:50:00.000Z']) {
+    for (const type of ['proposal', 'quotation']) {
+      const buf = await buildProposalPdfBuffer({
+        documentType: type, clientName: 'Date Check', projectName: 'Dates', currency: 'INR', quotedAmount: 50000,
+        issueDate: issue, validUntil: '2027-01-31',
+      });
+      const { text } = extract(buf);
+      assert.match(text, /Jan 31, 2027/, `${type} issued ${issue} should be valid until Jan 31, 2027`);
+      assert.doesNotMatch(text, /Feb 1, 2027|Jan 30, 2027/, `${type} valid-until drifted (issued ${issue})`);
+    }
+  }
+});
+
+test('dates are printed in India time, not server (UTC) time', { skip }, async () => {
+  // 20:00 UTC on 20 Dec is 01:30 IST on 21 Dec: an Indian business expects to see 21 Dec.
+  const buf = await buildProposalPdfBuffer({ documentType: 'invoice', clientName: 'Zone Check', projectName: 'Zones', currency: 'INR', quotedAmount: 1000, issueDate: '2026-12-20T20:00:00.000Z', dueDate: '2027-01-04T20:00:00.000Z' });
+  const { text } = extract(buf);
+  assert.match(text, /Dec 21, 2026/);
+  assert.match(text, /Jan 5, 2027/);
+  assert.doesNotMatch(text, /Dec 20, 2026/);
 });
