@@ -207,3 +207,14 @@ test('proposalPdf avoids uncontrolled page-break overflows and keeps multi-page 
     assert.ok(pages >= 2 && pages <= maxExpected, `${dt} page count (${pages}) should stay bounded (<= ${maxExpected})`);
   }
 });
+
+test('proposalPdf prices an amount-only quote at exactly the quoted total', async () => {
+  const { normalizeProposalData } = await import('../src/utils/proposalPdf.js');
+  for (const currency of ['INR', 'USD']) {
+    const d = normalizeProposalData({ documentType: 'quotation', quotedAmount: 5000, quotedCurrency: currency });
+    assert.equal(d.developmentTotal, 5000);
+    assert.equal(d.launchTotal, 0);
+    assert.equal(d.devItems.length, 1);
+    assert.equal(d.grandTotal, 5000);
+  }
+});
