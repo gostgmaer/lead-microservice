@@ -4,8 +4,8 @@ export const estimateValidation = [
   // amount (required unless customBreakdown supplied)
   body('amount')
     .optional()
-    .isFloat({ min: 1000 })
-    .withMessage('amount must be a number ≥ 1000'),
+    .isFloat({ min: 1000, max: 1000000000 })
+    .withMessage('amount must be a number between 1,000 and 1,000,000,000'),
 
   // currency
   body('currency')
