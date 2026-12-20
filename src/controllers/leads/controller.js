@@ -138,7 +138,7 @@ export const updateQualification = catchAsync(async (req, res) => {
 
 // GET /api/leads/:id
 export const getLeadById = catchAsync(async (req, res) => {
-  const lead = await leadService.getLeadById(req.params.id, req.tenantId);
+  const lead = await leadService.getLeadForView(req.params.id, req.tenantId);
   return sendSuccess(res, { data: lead, message: 'Lead retrieved' });
 });
 
