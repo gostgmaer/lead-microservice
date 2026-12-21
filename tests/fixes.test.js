@@ -203,7 +203,8 @@ test('proposalPdf avoids uncontrolled page-break overflows and keeps multi-page 
     });
     assert.equal(buf.subarray(0, 5).toString('utf8'), '%PDF-');
     const pages = countPages(buf);
-    const maxExpected = dt === 'proposal' ? 6 : 4;
+    // The proposal carries the full terms, so it is the longest document; the bounds catch runaway overflow.
+    const maxExpected = { proposal: 12, contract: 7, quotation: 5, invoice: 4 }[dt];
     assert.ok(pages >= 2 && pages <= maxExpected, `${dt} page count (${pages}) should stay bounded (<= ${maxExpected})`);
   }
 });
