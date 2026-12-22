@@ -35,7 +35,7 @@ export const sanitizeInput = (req, res, next) => {
     if (obj !== null && typeof obj === 'object') {
       const sanitized = {};
       for (const key in obj) {
-        if (obj.hasOwnProperty(key)) {
+        if (Object.hasOwn(obj, key)) {
           sanitized[key] = sanitizeObject(obj[key]);
         }
       }

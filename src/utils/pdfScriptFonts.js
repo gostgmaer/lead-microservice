@@ -13,6 +13,7 @@ const FONT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '
 
 // ZWJ/ZWNJ are needed inside conjuncts, so they travel with the script run they sit in.
 const SCRIPTS = [
+  // eslint-disable-next-line no-misleading-character-class -- a code point range, not a combined character
   { key: 'devanagari', re: /[\u0900-\u097F\uA8E0-\uA8FF]/ },
   { key: 'bengali', re: /[\u0980-\u09FF]/ },
   { key: 'gujarati', re: /[\u0A80-\u0AFF]/ },

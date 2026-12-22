@@ -39,6 +39,14 @@
     "xss": "^1.0.15"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^17.0.0",
     "nodemon": "^3.1.4"
+  },
+  "pnpm": {
+    "overrides": {
+      "mongodb": "6.22.0"
+    }
   }
 }
