@@ -106,3 +106,25 @@ test('routes sender identity per scenario (contact, updates, notifications, nore
   assert.equal(sent[3].from, 'noreply@easydev.in');
   assert.equal(sent[3].replyTo, 'contact@easydev.in');
 });
+
+test('repeat emails of one type to one client are not dropped as duplicates', async () => {
+  behaviour = () => 200;
+  const lead = makeLead();
+  const doc = { documentType: 'invoice', proposalNumber: 'INV-1', proposalUrl: 'https://x.example/a.pdf' };
+  await email.sendProposalEmail(lead, doc);
+  await email.sendProposalEmail(lead, { ...doc, proposalNumber: 'INV-2' });
+  assert.notEqual(requests[0].key, requests[1].key);
+});
+
+test('scheduled alerts use one key per event, so a daily job does not email daily', async () => {
+  behaviour = () => 200;
+  const alert = { proposalNumber: 'P-1', validUntil: new Date('2027-01-01'), daysRemaining: 3, reviewUrl: 'x' };
+  await email.sendProposalExpiringSoon(makeLead(), alert);
+  const lead = makeLead();
+  requests = [];
+  await email.sendProposalExpiringSoon(lead, alert);
+  await email.sendProposalExpiringSoon(lead, { ...alert, daysRemaining: 2 });
+  await email.sendProposalExpiringSoon(lead, { ...alert, proposalNumber: 'P-2' });
+  assert.equal(requests[0].key, requests[1].key);
+  assert.notEqual(requests[1].key, requests[2].key);
+});

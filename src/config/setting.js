@@ -70,7 +70,7 @@ const config = {
 		introspectionCacheTtlMs: parseInt(process.env.IAM_INTROSPECTION_CACHE_TTL_MS, 10) || 30000,
 		introspectionFailOpen: process.env.IAM_INTROSPECTION_FAIL_OPEN !== "false",
 	},
-	dashboard: { url: process.env.DASHBOARD_URL || "http://localhost:3000" },
+	dashboard: { url: (process.env.DASHBOARD_URL || "http://localhost:3000").replace(/\/+$/, "") },
 	fileUpload: {
 		serviceUrl: process.env.FILE_UPLOAD_SERVICE_URL || '',
 		gatewayHmacSecret: process.env.FILE_UPLOAD_HMAC_SECRET || '',

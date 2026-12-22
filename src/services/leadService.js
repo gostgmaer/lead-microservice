@@ -50,7 +50,7 @@ function _resolveInternalFileUrl(fileUrl) {
 function _ensurePublicUrl(fileUrl) {
   if (!fileUrl || typeof fileUrl !== 'string') return fileUrl;
   if (/^https?:\/\//i.test(fileUrl)) return fileUrl;
-  const publicBase = (process.env.GATEWAY_URL || process.env.API_PUBLIC_URL || DASH || 'http://localhost:8000').replace(/\/+$/, '');
+  const publicBase = (process.env.GATEWAY_URL || process.env.API_PUBLIC_URL || process.env.PUBLIC_BASE_URL || DASH || 'http://localhost:8000').replace(/\/+$/, '');
   return fileUrl.startsWith('/') ? `${publicBase}${fileUrl}` : `${publicBase}/${fileUrl}`;
 }
 

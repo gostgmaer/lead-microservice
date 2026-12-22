@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { config } from "../config/index.js";
 import logger from "./logger.js";
 import axios from "axios";
@@ -53,10 +54,10 @@ export const sendEmail = async (options) => {
 		// notification-service's own tenant middleware already treats a
 		// missing x-tenant-id as "use my configured default", not an error.
 		const tenantId = (options.tenantId || config.tenant.defaultTenantId || 'easydev').trim();
-		// Auto-generate idempotency key matching the pattern used across all services:
-		// {template_lowercase}-{tenantId}-{recipient}
+		// One key per send: with only template + recipient, a second confirmation or
+		// welcome-back email to the same person was dropped as a duplicate.
 		const resolvedIdempotencyKey =
-			idempotencyKey || `${template.toLowerCase()}-${tenantId}-${payload.to}`;
+			idempotencyKey || `${template.toLowerCase()}-${tenantId}-${payload.to}-${randomUUID()}`;
 
 		const headers = {
 			"Content-Type": "application/json",
