@@ -190,8 +190,9 @@ export async function createProjectFromLead(leadId, tenantId, overrides = {}, us
   const lead = await Lead.findOne({ _id: leadId, tenantId, isDeleted: { $ne: true } });
   if (!lead) throw AppError.notFound('Lead not found');
 
-  const leadAttachments = Array.isArray(lead.customFields?.get?.('attachments') ?? lead.customFields?.attachments)
-    ? (lead.customFields?.get?.('attachments') ?? lead.customFields?.attachments).map((att) => ({
+  const rawAttachments = lead.customFields?.get?.('attachments') ?? lead.customFields?.attachments;
+  const leadAttachments = Array.isArray(rawAttachments)
+    ? rawAttachments.map((att) => ({
         fileId: String(att.id || att.fileId || att.filename),
         filename: String(att.filename || 'attachment'),
         url: String(att.url),
