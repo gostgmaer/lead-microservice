@@ -27,7 +27,8 @@ const extractPath = (urlOrPath) => {
 	}
 };
 
-const APP_NAME = config.app.name || 'EasyDev';
+// The name subscribers see, not the service's own name (APP_NAME is "lead-microservice").
+const APP_NAME = (process.env.AGENCY_NAME || process.env.BRAND_NAME || 'EasyDev').trim();
 
 export const sendEmail = async (options) => {
   try {
