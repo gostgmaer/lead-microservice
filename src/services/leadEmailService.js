@@ -18,6 +18,7 @@ import {
   LEAD_PROPOSAL_EXPIRING, LEAD_PROPOSAL_EXPIRED, LEAD_CONTRACT_SENT, LEAD_CONTRACT_SIGNED,
   LEAD_WON_NOTIFICATION, LEAD_LOST_NOTIFICATION,
 } from '../email/leadEmailTemplate.js';
+import { leadProjectName } from '../utils/projectName.js';
 
 const URL   = config.email.serviceUrl;
 const KEY   = config.email.apiKey;
@@ -223,7 +224,7 @@ export function sendProposalEmail(lead, { documentType = 'proposal', proposalNum
   return _dispatch(lead.email, PROJECT_PROPOSAL_EMAIL, {
     documentType,
     clientName: `${lead.firstName} ${lead.lastName}`,
-    projectName: lead.subject, proposalUrl, pdfUrl, proposalNumber,
+    projectName: leadProjectName(lead), proposalUrl, pdfUrl, proposalNumber,
     issueDate: new Date().toLocaleDateString(),
     validUntil: formattedValidUntil,
     companyName: APP_NAME,
@@ -235,7 +236,7 @@ export function sendProposalEmail(lead, { documentType = 'proposal', proposalNum
 export function sendProposalAccepted(lead, agentName) {
   return _dispatch(lead.email, LEAD_PROPOSAL_ACCEPTED, {
     firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
-    projectName: lead.subject || 'Your Project',
+    projectName: leadProjectName(lead),
     quotedAmount: lead.quotedAmount ?? 0,
     quotedCurrency: lead.quotedCurrency || 'INR',
     agentName: agentName || `${APP_NAME} Team`,
@@ -248,14 +249,14 @@ export function sendAdminProposalAccepted(lead, reviewUrl) {
     leadNumber: lead.leadNumberFormatted,
     firstName: lead.firstName, lastName: lead.lastName,
     email: lead.email, company: lead.company,
-    projectName: lead.subject || 'Your Project', quotedAmount: lead.quotedAmount ?? 0, reviewUrl,
+    projectName: leadProjectName(lead), quotedAmount: lead.quotedAmount ?? 0, reviewUrl,
   }, lead.tenantId);
 }
 
 export function sendProposalDeclinedAck(lead, agentName) {
   return _dispatch(lead.email, LEAD_PROPOSAL_DECLINED_ACK, {
     firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
-    projectName: lead.subject || 'Your Project',
+    projectName: leadProjectName(lead),
     agentName: agentName || `${APP_NAME} Team`,
     supportEmail: PUBLIC_CONTACT || ADMIN,
     companyName: APP_NAME,
@@ -291,7 +292,7 @@ export function sendProposalExpired(lead, { proposalNumber, expiredAt, reviewUrl
 export function sendContractEmail(lead, { contractUrl, message, agentName }) {
   return _dispatch(lead.email, LEAD_CONTRACT_SENT, {
     firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
-    projectName: lead.subject, contractUrl, message, agentName,
+    projectName: leadProjectName(lead), contractUrl, message, agentName,
   }, lead.tenantId);
 }
 
@@ -299,11 +300,11 @@ export function sendContractSigned(lead, agentName) {
   return Promise.all([
     _dispatch(lead.email, LEAD_CONTRACT_SIGNED, {
       firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
-      projectName: lead.subject, contractSignedAt: lead.contractSignedAt, agentName,
+      projectName: leadProjectName(lead), contractSignedAt: lead.contractSignedAt, agentName,
     }, lead.tenantId, { senderChannel: 'noreply' }),
     _dispatch(ADMIN, LEAD_CONTRACT_SIGNED, {
       firstName: lead.firstName, leadNumber: lead.leadNumberFormatted,
-      projectName: lead.subject, contractSignedAt: lead.contractSignedAt, agentName,
+      projectName: leadProjectName(lead), contractSignedAt: lead.contractSignedAt, agentName,
     }, lead.tenantId, { senderChannel: 'notifications' })
   ]);
 }
@@ -314,7 +315,7 @@ export function sendWonNotification(lead, { agentName, reviewUrl }) {
   return _dispatch(ADMIN, LEAD_WON_NOTIFICATION, {
     leadNumber: lead.leadNumberFormatted,
     firstName: lead.firstName, lastName: lead.lastName,
-    email: lead.email, company: lead.company, projectName: lead.subject,
+    email: lead.email, company: lead.company, projectName: leadProjectName(lead),
     quotedAmount: lead.quotedAmount, quotedCurrency: lead.quotedCurrency,
     closedAt: new Date(), agentName, reviewUrl,
   }, lead.tenantId);
