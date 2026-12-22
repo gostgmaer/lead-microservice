@@ -16,6 +16,7 @@ import {
   buildSearchConditions, VALID_TRANSITIONS, isValidTransition, DUPLICATE_WINDOW_MS, submissionFingerprint, followUpBucket, nextPendingDue, validateQualification, inferLeadCurrency,
 } from '../utils/leadRules.js';
 import { createNotification } from './notificationService.js';
+import { cleanProjectName, leadProjectName } from '../utils/projectName.js';
 
 const DASH = config.dashboard.url;
 
@@ -50,7 +51,7 @@ function _resolveInternalFileUrl(fileUrl) {
 function _ensurePublicUrl(fileUrl) {
   if (!fileUrl || typeof fileUrl !== 'string') return fileUrl;
   if (/^https?:\/\//i.test(fileUrl)) return fileUrl;
-  const publicBase = (process.env.GATEWAY_URL || process.env.API_PUBLIC_URL || DASH || 'http://localhost:8000').replace(/\/+$/, '');
+  const publicBase = (process.env.GATEWAY_URL || process.env.API_PUBLIC_URL || process.env.PUBLIC_BASE_URL || DASH || 'http://localhost:8000').replace(/\/+$/, '');
   return fileUrl.startsWith('/') ? `${publicBase}${fileUrl}` : `${publicBase}/${fileUrl}`;
 }
 
@@ -786,7 +787,7 @@ export async function getPublicProposalInfo(accessKey) {
     declinedReason: entry.declinedReason,
     attachmentName: entry.attachmentName,
     breakdown: entry.breakdown,
-    projectName: entry.breakdown?.projectName || lead.projectName || lead.subject,
+    projectName: cleanProjectName(entry.breakdown?.projectName) || leadProjectName(lead),
     projectType: lead.projectType,
     client: {
       firstName: lead.firstName,
@@ -867,7 +868,7 @@ export async function clientAcceptProposal(accessKey, { ip, userAgent, signature
         address: breakdown.clientAddress,
         gstin: breakdown.clientGstin,
       },
-      projectName: breakdown.projectName || lead.projectName || lead.subject || 'Project Proposal',
+      projectName: cleanProjectName(breakdown.projectName) || leadProjectName(lead, 'Project Proposal'),
       projectType: lead.projectType || 'webapp',
       quotedAmount: entry.quotedAmount,
       currency: entry.quotedCurrency || breakdown.currency || lead.quotedCurrency || inferLeadCurrency(lead, 'INR'),
@@ -1049,7 +1050,7 @@ export async function sendContract(leadId, tenantId, { contractUrl, message, att
           company: lead.company,
           phone: lead.phone,
         },
-        projectName: activeProposal.breakdown?.projectName || lead.projectName || lead.subject,
+        projectName: cleanProjectName(activeProposal.breakdown?.projectName) || leadProjectName(lead),
         quotedAmount: activeProposal.quotedAmount ?? lead.quotedAmount,
         quotedCurrency: activeProposal.quotedCurrency || lead.quotedCurrency || inferLeadCurrency(lead, 'INR'),
       },

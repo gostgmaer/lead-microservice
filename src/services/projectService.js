@@ -10,6 +10,7 @@ import {
 } from '../utils/projectRules.js';
 import { createNotification } from './notificationService.js';
 import * as leadEmail from './leadEmailService.js';
+import { leadProjectName } from '../utils/projectName.js';
 
 function isStaffReader(user) {
   return canAccessProjects({
@@ -205,7 +206,7 @@ export async function createProjectFromLead(leadId, tenantId, overrides = {}, us
     tenantId,
     {
       leadId: lead._id,
-      title: overrides.title || lead.subject || `${lead.company || lead.firstName} Project`,
+      title: overrides.title || leadProjectName(lead, `${lead.company || lead.firstName} Project`),
       description: overrides.description || lead.message,
       clientName: `${lead.firstName} ${lead.lastName}`.trim(),
       clientEmail: lead.email,
